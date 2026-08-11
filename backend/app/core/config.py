@@ -9,6 +9,8 @@ class Settings(BaseSettings):
     environment: str = "development"
     database_url: str = "sqlite:///./app.db"
     cors_origins: str = "http://localhost:5173"
+    # Render assigns hostnames that are not known until deploy time, so match them by pattern.
+    cors_origin_regex: str = ""
     scrape_max_pages: int = 5
     search_result_limit: int = 12
     profile_input_character_limit: int = 45000

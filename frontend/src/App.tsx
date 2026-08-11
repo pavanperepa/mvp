@@ -14,7 +14,17 @@ const fields: { key: keyof Profile; label: string }[] = [
   { key: "collaborator_types", label: "Collaborator types" },
   { key: "locations", label: "Locations" },
 ];
-const API_BASE = import.meta.env.VITE_API_URL || "/api";
+// VITE_API_HOST is wired automatically by render.yaml, so the deployed frontend
+// finds the API whatever hostname Render assigns it.
+const API_BASE =
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.VITE_API_HOST ? `https://${import.meta.env.VITE_API_HOST}/api` : "/api");
+// Demo affordance only — no discovery logic branches on these.
+const EXAMPLES = [
+  { label: "Smallwood — architecture, Atlanta", url: "https://smallwood-us.com/about-us/" },
+  { label: "IDEO — design consultancy, Cambridge", url: "https://www.ideo.com/about" },
+  { label: "AECOM — infrastructure, global", url: "https://aecom.com/about-us/" },
+];
 
 export default function App() {
   const [url, setUrl] = useState("");
@@ -79,6 +89,13 @@ export default function App() {
           <input aria-label="Company URL" type="url" required placeholder="https://example.com/about" value={url} onChange={event => setUrl(event.target.value)} />
           <Button disabled={!!busy}>{busy ? <LoaderCircle className="spin" size={18} /> : <Search size={18} />} Extract profile</Button>
         </form>
+        <div className="examples">
+          <label htmlFor="example-picker">Or start from an example</label>
+          <select id="example-picker" value={EXAMPLES.some(item => item.url === url) ? url : ""} onChange={event => setUrl(event.target.value)}>
+            <option value="">Choose a company…</option>
+            {EXAMPLES.map(item => <option key={item.url} value={item.url}>{item.label}</option>)}
+          </select>
+        </div>
         {error && <p className="error">{error}</p>}
       </main>
     </div>
