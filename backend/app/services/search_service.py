@@ -13,6 +13,7 @@ from app.services.scraper_service import ScrapeError, ensure_public_url
 
 
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
+PHOTON_URL = "https://photon.komoot.io/api/"
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 GRANTS_SEARCH_URL = "https://api.grants.gov/v1/api/search2"
 GRANTS_DETAIL_URL = "https://api.grants.gov/v1/api/fetchOpportunity"
@@ -112,25 +113,40 @@ class OverpassProvider:
 
     @staticmethod
     async def _geocode(client: httpx.AsyncClient, place: str) -> tuple[float, float] | None:
+        """Nominatim first, then Photon — Nominatim rate-limits shared datacenter IPs."""
         key = (place or "").strip().lower()
         if not key:
             return None
         if key in _geocode_cache:
             return _geocode_cache[key]
-        try:
-            response = await client.get(
-                NOMINATIM_URL, params={"q": place, "format": "json", "limit": 1}
-            )
-            response.raise_for_status()
-            rows = response.json()
-        except (httpx.HTTPError, ValueError):
-            _geocode_cache[key] = None
-            return None
-        point = (float(rows[0]["lat"]), float(rows[0]["lon"])) if rows else None
-        _geocode_cache[key] = point
-        if not point:
+        for lookup in (OverpassProvider._nominatim, OverpassProvider._photon):
+            try:
+                point = await lookup(client, place)
+            except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+                point = None
+            if point:
+                _geocode_cache[key] = point
+                return point
             await asyncio.sleep(1)  # Nominatim asks for at most one request per second.
-        return point
+        _geocode_cache[key] = None
+        return None
+
+    @staticmethod
+    async def _nominatim(client: httpx.AsyncClient, place: str) -> tuple[float, float] | None:
+        response = await client.get(NOMINATIM_URL, params={"q": place, "format": "json", "limit": 1})
+        response.raise_for_status()
+        rows = response.json()
+        return (float(rows[0]["lat"]), float(rows[0]["lon"])) if rows else None
+
+    @staticmethod
+    async def _photon(client: httpx.AsyncClient, place: str) -> tuple[float, float] | None:
+        response = await client.get(PHOTON_URL, params={"q": place, "limit": 1})
+        response.raise_for_status()
+        features = response.json().get("features") or []
+        if not features:
+            return None
+        longitude, latitude = features[0]["geometry"]["coordinates"][:2]  # GeoJSON is lon,lat
+        return (float(latitude), float(longitude))
 
     @staticmethod
     async def _query(
