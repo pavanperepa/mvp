@@ -1,8 +1,10 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.api.v1.routes_collaborators import router as collaborators_router
 from app.api.v1.routes_health import router as health_router
@@ -32,3 +34,10 @@ app.include_router(health_router)
 app.include_router(profiles_router)
 app.include_router(collaborators_router)
 app.include_router(leads_router)
+
+# If the frontend has been built, serve it from this same app so the whole thing
+# runs on one port — one tunnel for `ngrok http 8000`, same origin, no CORS.
+# Mounted last so the API routes above take precedence.
+_frontend = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+if _frontend.is_dir():
+    app.mount("/", StaticFiles(directory=_frontend, html=True), name="frontend")
