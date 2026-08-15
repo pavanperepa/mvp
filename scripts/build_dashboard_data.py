@@ -1,0 +1,487 @@
+"""Build the anonymized static data bundle consumed by the Next.js dashboard."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from openpyxl import load_workbook
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from lead_pipeline import DEFAULT_WORKBOOK, WorkbookData, load_workbook_data, normalize_email, normalize_phone
+
+
+DEMOGRAPHICS_PATH = ROOT / "data" / "census_market_demographics.csv"
+GEOJSON_PATH = ROOT / "data" / "austin_zcta.geojson"
+DEFAULT_OUTPUT = ROOT / "public" / "data" / "dashboard.json"
+
+FACILITIES = (
+    {
+        "id": "leander",
+        "name": "Prime 22 Yards — Leander",
+        "shortName": "Leander",
+        "address": "15901 Ronald Reagan Blvd, Leander, TX 78641",
+        "latitude": 30.567825923437,
+        "longitude": -97.802037675885,
+    },
+    {
+        "id": "pflugerville",
+        "name": "Prime 22 Yards — Pflugerville",
+        "shortName": "Pflugerville",
+        "address": "21423 Martin Ln, Pflugerville, TX 78660",
+        "latitude": 30.489525283475,
+        "longitude": -97.556180674148,
+    },
+)
+
+ZIP_LABELS = {
+    "78610": "Buda",
+    "78613": "Cedar Park",
+    "78626": "Georgetown",
+    "78628": "Georgetown",
+    "78634": "Hutto",
+    "78640": "Kyle",
+    "78641": "Leander",
+    "78642": "Liberty Hill",
+    "78645": "Lago Vista",
+    "78653": "Manor",
+    "78660": "Pflugerville",
+    "78664": "Round Rock",
+    "78665": "Round Rock",
+    "78681": "Round Rock",
+    "78717": "NW Austin / Avery Ranch",
+    "78727": "North Austin",
+    "78728": "North Austin / Wells Branch",
+    "78729": "NW Austin",
+    "78744": "Southeast Austin",
+    "78745": "South Austin",
+    "78748": "South Austin",
+    "78749": "Southwest Austin",
+    "78753": "North Austin",
+    "78754": "Northeast Austin",
+    "78758": "North Austin",
+    "78759": "Northwest Austin",
+}
+
+FORBIDDEN_FRONTEND_KEYS = {
+    "full_name",
+    "parent_name",
+    "student_name",
+    "email_norm",
+    "phone_norm",
+    "address_raw",
+    "notes",
+    "source_row",
+    "medical_information",
+}
+
+
+def _age_band(age: float) -> str | None:
+    if 5 <= age < 8:
+        return "5_7"
+    if 8 <= age < 11:
+        return "8_10"
+    if 11 <= age < 14:
+        return "11_13"
+    return None
+
+
+def _haversine_miles(latitude: float, longitude: float, site: dict[str, Any]) -> float:
+    earth_radius = 3958.7613
+    lat1, lon1 = math.radians(latitude), math.radians(longitude)
+    lat2, lon2 = math.radians(site["latitude"]), math.radians(site["longitude"])
+    delta_lat, delta_lon = lat2 - lat1, lon2 - lon1
+    value = math.sin(delta_lat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(delta_lon / 2) ** 2
+    return 2 * earth_radius * math.asin(math.sqrt(value))
+
+
+def _contact_lookup(data: WorkbookData) -> dict[str, set[str]]:
+    lookup: dict[str, set[str]] = defaultdict(set)
+    for row in data.sm_leads.itertuples(index=False):
+        for token in (row.email_norm, row.phone_norm):
+            if token:
+                lookup[token].add(str(row.contact_id))
+    return lookup
+
+
+def _matches(lookup: dict[str, set[str]], email: object, phone: object) -> set[str]:
+    identifiers = (normalize_email(email), normalize_phone(phone))
+    matched: set[str] = set()
+    for identifier in identifiers:
+        if identifier:
+            matched.update(lookup.get(identifier, set()))
+    return matched
+
+
+def _supplemental_enrichment(
+    workbook_path: Path,
+    data: WorkbookData,
+) -> tuple[dict[str, set[str]], dict[str, set[str]], set[str], dict[str, Any]]:
+    lookup = _contact_lookup(data)
+    exact_age_bands: dict[str, set[str]] = defaultdict(set)
+    exact_age_contacts: set[str] = set()
+    registration_age_counts: Counter[str] = Counter()
+
+    for row in data.registrations.itertuples(index=False):
+        matched = _matches(lookup, row.email_norm, row.phone_norm)
+        if row.student_age_is_plausible:
+            age = float(row.student_age)
+            band = _age_band(age)
+            if band:
+                registration_age_counts[band] += 1
+            if matched:
+                exact_age_contacts.update(matched)
+                if band:
+                    for contact_id in matched:
+                        exact_age_bands[contact_id].add(band)
+
+    workbook = load_workbook(workbook_path, data_only=True, read_only=False)
+    whatsapp_contacts: set[str] = set()
+    whatsapp_rows = 0
+    if "Whatsapp" in workbook.sheetnames:
+        sheet = workbook["Whatsapp"]
+        for row_index in range(2, sheet.max_row + 1):
+            if not any(sheet.cell(row_index, column).value not in (None, "") for column in range(1, 6)):
+                continue
+            whatsapp_rows += 1
+            whatsapp_contacts.update(
+                _matches(lookup, sheet.cell(row_index, 2).value, sheet.cell(row_index, 3).value)
+            )
+
+    pflugerville_labels: dict[str, set[str]] = defaultdict(set)
+    pflugerville_rows = 0
+    if "Pfluegerville" in workbook.sheetnames:
+        sheet = workbook["Pfluegerville"]
+        for row_index in range(2, sheet.max_row + 1):
+            if not any(sheet.cell(row_index, column).value not in (None, "") for column in range(1, 10)):
+                continue
+            pflugerville_rows += 1
+            label = str(sheet.cell(row_index, 5).value or "").strip()
+            matched = _matches(lookup, sheet.cell(row_index, 6).value, sheet.cell(row_index, 4).value)
+            if label:
+                for contact_id in matched:
+                    pflugerville_labels[contact_id].add(label)
+
+    enrichment_quality = {
+        "exactAgeMatchedContacts": len(exact_age_contacts),
+        "whatsappRows": whatsapp_rows,
+        "whatsappMatchedContacts": len(whatsapp_contacts),
+        "pflugervilleRows": pflugerville_rows,
+        "pflugervilleMatchedContacts": len(pflugerville_labels),
+        "pflugervilleAgeLabelsValidated": False,
+        "registrationAgeCounts": {
+            "5_7": registration_age_counts["5_7"],
+            "8_10": registration_age_counts["8_10"],
+            "11_13": registration_age_counts["11_13"],
+        },
+    }
+    return exact_age_bands, pflugerville_labels, whatsapp_contacts, enrichment_quality
+
+
+def _geojson_zip(feature: dict[str, Any]) -> str:
+    properties = feature.get("properties", {})
+    value = properties.get("ZCTA5") or properties.get("BASENAME") or properties.get("GEOID") or ""
+    digits = "".join(character for character in str(value) if character.isdigit())
+    return digits[-5:] if len(digits) >= 5 else ""
+
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_value(item) for item in value]
+    if isinstance(value, (pd.Timestamp, datetime)):
+        return value.isoformat()
+    if pd.isna(value):
+        return None
+    if hasattr(value, "item"):
+        return value.item()
+    return value
+
+
+def _market_records(
+    demographics: pd.DataFrame,
+    observed_zips: set[str],
+) -> tuple[list[dict[str, Any]], set[str]]:
+    records: list[dict[str, Any]] = []
+    included: set[str] = set()
+    for row in demographics.itertuples(index=False):
+        zip_code = str(row.zip_code).zfill(5)
+        if pd.isna(row.latitude) or pd.isna(row.longitude):
+            continue
+        distances = {
+            facility["id"]: _haversine_miles(float(row.latitude), float(row.longitude), facility)
+            for facility in FACILITIES
+        }
+        nearest_id = min(distances, key=distances.get)
+        if min(distances.values()) > 40 and zip_code not in observed_zips:
+            continue
+        included.add(zip_code)
+        records.append(
+            {
+                "zipCode": zip_code,
+                "area": ZIP_LABELS.get(zip_code, "Austin-region ZIP"),
+                "latitude": row.latitude,
+                "longitude": row.longitude,
+                "landSquareMiles": row.land_sq_miles,
+                "totalPopulation": row.total_population,
+                "children": {
+                    "5_7": row.children_5_7,
+                    "8_10": row.children_8_10,
+                    "11_13": row.children_11_13,
+                    "5_13": row.children_5_13,
+                },
+                "childDensity": {
+                    "5_7": row.children_5_7_density,
+                    "8_10": row.children_8_10_density,
+                    "11_13": row.children_11_13_density,
+                    "5_13": row.children_5_13_density,
+                },
+                "community": {
+                    "asianIndianEstimate": row.asian_indian_estimate,
+                    "asianIndianMoe": row.asian_indian_moe,
+                    "asianIndianShare": row.asian_indian_share,
+                    "selectedSouthAsianEstimate": row.selected_south_asian_estimate,
+                    "selectedSouthAsianMoe": row.selected_south_asian_moe,
+                    "selectedSouthAsianShare": row.selected_south_asian_share,
+                    "confidence": row.community_confidence,
+                },
+                "distances": distances,
+                "nearestFacilityId": nearest_id,
+                "nearestFacilityMiles": distances[nearest_id],
+            }
+        )
+
+    missing_observed = observed_zips - included
+    for zip_code in sorted(missing_observed):
+        records.append(
+            {
+                "zipCode": zip_code,
+                "area": ZIP_LABELS.get(zip_code, "Observed ZIP outside demographic snapshot"),
+                "latitude": None,
+                "longitude": None,
+                "landSquareMiles": None,
+                "totalPopulation": None,
+                "children": {"5_7": None, "8_10": None, "11_13": None, "5_13": None},
+                "childDensity": {"5_7": None, "8_10": None, "11_13": None, "5_13": None},
+                "community": {
+                    "asianIndianEstimate": None,
+                    "asianIndianMoe": None,
+                    "asianIndianShare": None,
+                    "selectedSouthAsianEstimate": None,
+                    "selectedSouthAsianMoe": None,
+                    "selectedSouthAsianShare": None,
+                    "confidence": "Unavailable",
+                },
+                "distances": {"leander": None, "pflugerville": None},
+                "nearestFacilityId": None,
+                "nearestFacilityMiles": None,
+            }
+        )
+    return records, included | missing_observed
+
+
+def build_dashboard_bundle(
+    workbook_path: Path = ROOT / DEFAULT_WORKBOOK,
+    demographics_path: Path = DEMOGRAPHICS_PATH,
+    geojson_path: Path = GEOJSON_PATH,
+) -> dict[str, Any]:
+    data = load_workbook_data(workbook_path)
+    if not demographics_path.exists():
+        raise FileNotFoundError(
+            f"Missing {demographics_path}. Run 'python scripts/refresh_demographics.py' first."
+        )
+
+    exact_age_bands, pflugerville_labels, whatsapp_contacts, enrichment_quality = _supplemental_enrichment(
+        workbook_path, data
+    )
+    internal_ids = sorted(data.sm_leads["contact_id"].astype(str).unique())
+    anonymous_ids = {contact_id: f"H{index:04d}" for index, contact_id in enumerate(internal_ids, start=1)}
+
+    lead_facts: list[dict[str, Any]] = []
+    for index, row in enumerate(data.sm_leads.itertuples(index=False), start=1):
+        internal_contact_id = str(row.contact_id)
+        month = row.lead_created_at.strftime("%Y-%m") if pd.notna(row.lead_created_at) else ""
+        lead_facts.append(
+            {
+                "eventId": f"L{index:04d}",
+                "contactId": anonymous_ids[internal_contact_id],
+                "month": month,
+                "zipCode": str(row.zip_code),
+                "campaign": str(row.campaign) or "Campaign missing",
+                "campaignLocation": str(row.campaign_location),
+                "offer": str(row.offer),
+                "stage": str(row.stage),
+                "positive": bool(row.positive_signal),
+                "joinedSignal": bool(row.joined_evidence),
+                "noAnswerSignal": bool(row.signal_no_answer),
+                "hasWhatsappActivity": internal_contact_id in whatsapp_contacts,
+                "manualEntry": bool(row.is_manual_entry),
+                "knownAgeBands": sorted(exact_age_bands.get(internal_contact_id, set())),
+                "unvalidatedPflugervilleAgeLabels": sorted(pflugerville_labels.get(internal_contact_id, set())),
+            }
+        )
+
+    demographics = pd.read_csv(demographics_path, dtype={"zip_code": "string"})
+    observed_zips = {fact["zipCode"] for fact in lead_facts if fact["zipCode"]}
+    zip_markets, included_zips = _market_records(demographics, observed_zips)
+
+    source_geojson = json.loads(geojson_path.read_text(encoding="utf-8"))
+    geometry_features = []
+    for feature in source_geojson.get("features", []):
+        zip_code = _geojson_zip(feature)
+        if zip_code in included_zips:
+            geometry_features.append(
+                {
+                    "type": "Feature",
+                    "properties": {"zipCode": zip_code},
+                    "geometry": feature.get("geometry"),
+                }
+            )
+
+    months = sorted(fact["month"] for fact in lead_facts if fact["month"])
+    quality = data.data_quality
+    status_completeness = 1 - quality["status_missing"] / quality["sm_lead_events"]
+    zip_completeness = quality["zip_present"] / quality["sm_lead_events"]
+    activity_completeness = quality["any_activity"] / quality["sm_lead_events"]
+    quality_score = round(100 * (status_completeness + zip_completeness + activity_completeness) / 3)
+    warnings = [
+        f"{quality['status_missing']:,} lead events have no structured status.",
+        f"{quality['zip_missing_or_unusable']:,} lead events have no usable ZIP code.",
+        "Only recorded calls and messages can be measured; unlogged outreach is not observable.",
+        (
+            f"Only {enrichment_quality['exactAgeMatchedContacts']:,} lead contacts match a plausible exact student age; "
+            "age filters describe market population, not historical lead age."
+        ),
+        "Pflugerville U-age labels are preserved but excluded from exact age bands until business validation.",
+    ]
+
+    bundle = {
+        "metadata": {
+            "title": "Prime 22 Yards Austin Executive Dashboard",
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "sourceWorkbook": workbook_path.name,
+            "monthStart": months[0] if months else "",
+            "monthEnd": months[-1] if months else "",
+            "ageRelease": "2020 Decennial Census DHC PCT12",
+            "communityRelease": "ACS 2024 5-year (2020-2024)",
+            "catchmentMiles": 40,
+            "privacy": "Frontend bundle contains anonymized lead facts and aggregate geography only.",
+        },
+        "facilities": list(FACILITIES),
+        "leadFacts": lead_facts,
+        "zipMarkets": zip_markets,
+        "geometry": {"type": "FeatureCollection", "features": geometry_features},
+        "campaigns": sorted({fact["campaign"] for fact in lead_facts}),
+        "stages": [
+            "Joined",
+            "Trial",
+            "Interested",
+            "Unreachable / pending",
+            "Negative / disqualified",
+            "Miscellaneous",
+            "Status missing",
+        ],
+        "quality": {
+            "score": quality_score,
+            "statusCompleteness": status_completeness,
+            "zipCompleteness": zip_completeness,
+            "activityCompleteness": activity_completeness,
+            "leadEvents": quality["sm_lead_events"],
+            "uniqueContacts": quality["sm_unique_contacts"],
+            "manualEntries": quality["manual_entries"],
+            "joinedStatus": quality["joined_status"],
+            "joinedSignals": quality["joined_evidence"],
+            "statusMissing": quality["status_missing"],
+            "statusMissingWithActivity": quality["status_missing_with_activity"],
+            "noStatusNoActivity": quality["no_status_no_activity"],
+            "zipMissing": quality["zip_missing_or_unusable"],
+            "recordedNoAnswerSignals": quality["ever_no_answer_signal"],
+            **enrichment_quality,
+            "warnings": warnings,
+            "excludedSheets": [
+                {"sheet": "Sheet8", "reason": "Duplicate registration rows and QR/link artifacts"},
+                {"sheet": "Meet & Greet", "reason": "Unstructured free-form records"},
+                {"sheet": "Austin-Leander", "reason": "Unstructured free-form records"},
+                {"sheet": "Follow sheet", "reason": "No reliable header schema"},
+            ],
+            "sheetInventory": data.sheet_inventory.to_dict(orient="records"),
+        },
+        "methodology": {
+            "leadEvent": "One row in SM Leads.",
+            "uniqueLead": "A deduplicated parent/contact based on normalized phone or email.",
+            "positiveIntent": "Interested, Negotiation, Trial, Joined, or explicit registration/join evidence.",
+            "joinSignal": "A joined status or explicit notes-based evidence; it is not payment confirmation.",
+            "unreachableOnly": "Recorded unreachable activity and no positive signal in the selected view.",
+            "footprint": "Unique leads per 1,000 children ages 5-13.",
+            "benchmarkGap": (
+                "Directional leads needed to reach the 75th-percentile footprint among in-catchment ZIPs "
+                "with at least 500 children ages 5-13 and observed leads."
+            ),
+            "community": (
+                "Aggregate ACS selected-group reports. Categories can overlap and never identify an individual lead. "
+                "Race and ethnicity do not affect opportunity ranking."
+            ),
+        },
+    }
+    return _json_value(bundle)
+
+
+def assert_privacy(bundle: dict[str, Any], data: WorkbookData | None = None) -> None:
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            forbidden = FORBIDDEN_FRONTEND_KEYS.intersection(value)
+            if forbidden:
+                raise AssertionError(f"Forbidden frontend keys: {sorted(forbidden)}")
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(bundle)
+    serialized = json.dumps(bundle, ensure_ascii=False).lower()
+    if data is not None:
+        for token in data.sm_leads["email_norm"].dropna().astype(str):
+            if token and token.lower() in serialized:
+                raise AssertionError("A normalized lead email was found in the frontend bundle")
+        for token in data.sm_leads["phone_norm"].dropna().astype(str):
+            if token and token in serialized:
+                raise AssertionError("A normalized lead phone was found in the frontend bundle")
+
+
+def write_dashboard_bundle(bundle: dict[str, Any], output_path: Path = DEFAULT_OUTPUT) -> None:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(
+        json.dumps(bundle, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+        encoding="utf-8",
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workbook", type=Path, default=ROOT / DEFAULT_WORKBOOK)
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    arguments = parser.parse_args()
+    bundle = build_dashboard_bundle(arguments.workbook)
+    assert_privacy(bundle, load_workbook_data(arguments.workbook))
+    write_dashboard_bundle(bundle, arguments.output)
+    print(
+        f"Wrote {len(bundle['leadFacts']):,} anonymized lead events, "
+        f"{len(bundle['zipMarkets']):,} ZIP markets, and "
+        f"{len(bundle['geometry']['features']):,} ZIP polygons to {arguments.output}"
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,1 +1,0 @@
-"""Company discovery API."""

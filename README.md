@@ -1,45 +1,111 @@
-# Scout lead discovery MVP
+# Prime 22 Yards Austin executive dashboard
 
-Scout converts any public company website into an editable profile, then discovers evidence-backed leads and collaborators from keyless public data sources. No API keys, no model provider.
+A professional, privacy-safe Next.js dashboard for Austin-area lead and ZIP-market analysis. It combines the current lead workbook with exact child age-band populations, aggregate South Asian community context, and Census ZIP geometry.
 
-## Start locally
+The deployed frontend is read-only and contains no lead names, email addresses, phone numbers, street addresses, free-text notes, or medical information.
 
-In one terminal:
+## What executives can see
+
+- Unique leads, positive intent, join signals, unreachable-only contacts, and ZIP completeness.
+- ZIP choropleths for leads, positive intent, child population, child density, overall footprint, directional opportunity, and community context.
+- Child population filters for ages 5–7, 8–10, 11–13, and combined ages 5–13.
+- Leander, Pflugerville, campaign, stage, month, and manual-entry filters.
+- Ranked ZIP actions: Grow coverage, Fix follow-up, Defend & deepen, and Monitor.
+- Monthly acquisition trends, campaign outcome mix, campaign scorecard, and data-quality queue.
+
+The current workbook contains 350 lead events and 328 deduplicated contacts. Only eight lead contacts reliably match an exact student age, so age filters describe ZIP-market population rather than claiming to filter all historical leads by child age.
+
+## Run locally
+
+Install the Python and JavaScript dependencies:
 
 ```powershell
-cd backend
-uv sync --dev
-uv run uvicorn app.main:app --reload
+python -m pip install -r requirements.txt
+npm install
 ```
 
-In another terminal:
+The anonymized data bundle is already generated. Start the dashboard:
 
 ```powershell
-cd frontend
-npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. Vite proxies `/api` requests to FastAPI at `http://localhost:8000`.
+Open `http://localhost:3000`.
 
-No model or search API key is required. Collaborators come from OpenStreetMap (via Nominatim + Overpass); leads come from the Grants.gov API.
+## Data and production builds
 
-## Deploy to Render
-
-Create a Render Blueprint from `render.yaml`. It provisions the API, frontend, and Postgres database — **no secrets to configure**. If Render assigns different service hostnames, update `CORS_ORIGINS` and `VITE_API_URL` to the assigned URLs.
-
-## Known limits
-
-- **Lead relevance is rough.** Grants.gov keyword matching is weak, so leads are real and contactable but often off-topic. `DiscoveryProvider` in `backend/app/services/search_service.py` is the seam for swapping in a better source (SAM.gov is the closest fit for AEC work).
-- **Collaborator coverage tracks OpenStreetMap density.** Major metros return strong results; sparser areas return fewer, and occasionally a non-firm that happens to carry an `office` tag.
-
-## Verify
+Regenerate the privacy-safe frontend bundle locally from the current workbook:
 
 ```powershell
-cd backend
-uv run pytest
-
-cd ..\frontend
-npm run build
-npm audit --audit-level=moderate
+npm run data:build
 ```
+
+The source workbook is intentionally excluded from Git. After refreshing the
+bundle, commit only `public/data/dashboard.json` (and any intentional Census
+snapshot changes).
+
+Create the deployable static export:
+
+```powershell
+npm run build
+```
+
+The finished static site is written to `out/`. It can be deployed to Vercel or any static web host. The app includes `noindex` metadata and a restrictive `robots.txt`, but an unlisted URL is not authentication; this is why only anonymized and aggregate data is shipped.
+
+`npm run build` does not access the private workbook, so Vercel can build from
+the checked-in anonymized bundle. To refresh the data and build in one local
+command, use `npm run build:with-data`.
+
+## Workbook rules
+
+- `SM Leads` is the canonical lead source.
+- `Form Responses 1` supplies registration and exact-age enrichment when phone or email matches.
+- `Whatsapp` can add a recorded outreach flag but never creates a lead or changes its funnel stage.
+- `Pfluegerville` age labels such as `U-7` are preserved but not interpreted as exact ages until the business validates their meaning.
+- `Sheet8` is excluded as duplicate registration data.
+- `Meet & Greet`, `Austin-Leander`, and `Follow sheet` are listed in data quality but excluded from KPIs because they do not have a reliable structured schema.
+- Manual-entry campaigns are excluded from acquisition views by default and can be included with the dashboard toggle.
+
+The build script fails if required source files are missing and performs a privacy scan before writing `public/data/dashboard.json`.
+
+## Demographic refresh
+
+The checked-in demographic snapshot contains:
+
+- Exact ages 5–13 from 2020 Decennial Census DHC table PCT12.
+- 2020–2024 ACS B02018 aggregate Asian Indian and selected South Asian group estimates with margins of error.
+- 2024 Census Gazetteer ZCTA centroids and land areas.
+- Census TIGERweb ZCTA polygons.
+
+Refresh it only when the demographic source needs updating:
+
+```powershell
+python scripts/refresh_demographics.py
+npm run data:build
+```
+
+The refresh script uses HTTP range requests to read only the required PCT12 segment from the official Texas DHC archive.
+
+## Metric definitions
+
+- **Lead event:** one row in `SM Leads`.
+- **Unique lead:** a parent/contact deduplicated by normalized email or US phone number.
+- **Positive intent:** Interested, Negotiation, Trial, Joined, or explicit registration/join evidence.
+- **Join signal:** recorded status or notes evidence, not payment confirmation.
+- **Unreachable-only:** recorded unreachable activity with no positive signal in the selected view.
+- **Overall lead footprint:** unique leads per 1,000 children ages 5–13.
+- **Directional lead gap:** additional leads required to reach the 75th-percentile footprint among in-catchment ZIPs with at least 500 children ages 5–13 and observed leads. It is a benchmark scenario, not a forecast.
+
+Race and ethnicity never affect ZIP opportunity ranking. Community fields are aggregate context only and may contain overlapping selected-group reports.
+
+## Verification
+
+```powershell
+python -m unittest discover -s tests
+npm test
+npm run lint
+npm run build
+npm run test:e2e
+```
+
+The Playwright suite covers desktop and mobile layouts, age filtering, map-layer selection, campaign filtering, and synchronized executive views.

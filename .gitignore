@@ -1,11 +1,22 @@
+node_modules/
+.next/
+out/
+dist/
+coverage/
+playwright-report/
+test-results/
 .venv/
 __pycache__/
 .pytest_cache/
 .mypy_cache/
 *.pyc
 *.db
-.env
-node_modules/
-dist/
 *.tsbuildinfo
 .DS_Store
+.env*
+!.env.example
+
+# Source lead workbooks contain private customer information. Dashboard builds
+# deploy only the anonymized JSON generated locally in public/data/.
+*.xlsx
+*.xls
