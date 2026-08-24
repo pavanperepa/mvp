@@ -4,6 +4,9 @@
   "private": true,
   "scripts": {
     "data:build": "python scripts/build_dashboard_data.py",
+    "data:demographics": "python scripts/refresh_demographics.py",
+    "data:drivetimes": "python scripts/build_drive_times.py",
+    "data:refresh": "npm run data:demographics && npm run data:drivetimes && npm run data:build",
     "dev": "next dev",
     "build": "next build",
     "build:with-data": "npm run data:build && next build",
@@ -14,10 +17,13 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@radix-ui/react-select": "^2.3.7",
+    "@radix-ui/react-tooltip": "^1.2.16",
     "echarts": "^6.0.0",
     "echarts-for-react": "^3.0.6",
     "lucide-react": "^0.468.0",
     "maplibre-gl": "^5.12.0",
+    "motion": "^13.1.0",
     "next": "^16.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

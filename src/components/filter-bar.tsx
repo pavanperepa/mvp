@@ -1,27 +1,18 @@
 "use client";
 
-import { RotateCcw } from "lucide-react";
-import { formatMonth } from "@/lib/analytics";
-import type { DashboardBundle, DashboardFilters } from "@/types/dashboard";
+import { RotateCcw, SlidersHorizontal } from "lucide-react";
+import { formatMonth, getAustinCampaigns, monthOptions } from "@/lib/analytics";
+import type { DashboardBundle, DashboardFilters, DriveScope, OutcomeFilter } from "@/types/dashboard";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
-const AGE_OPTIONS = [
-  ["5_13", "Ages 5–13"],
-  ["5_7", "Ages 5–7"],
-  ["8_10", "Ages 8–10"],
-  ["11_13", "Ages 11–13"],
-] as const;
-
-function monthOptions(start: string, end: string): string[] {
-  const values: string[] = [];
-  if (!start || !end) return values;
-  let [year, month] = start.split("-").map(Number);
-  const [endYear, endMonth] = end.split("-").map(Number);
-  while (year < endYear || (year === endYear && month <= endMonth)) {
-    values.push(`${year}-${String(month).padStart(2, "0")}`);
-    if (++month === 13) { month = 1; year += 1; }
-  }
-  return values;
-}
+const OUTCOMES: Array<{ value: OutcomeFilter; label: string }> = [
+  { value: "all", label: "All CRM leads" },
+  { value: "positive", label: "Positive intent" },
+  { value: "unreachable", label: "Unreachable / pending" },
+  { value: "negative", label: "Negative / disqualified" },
+  { value: "missing", label: "Outcome unknown" },
+  { value: "miscellaneous", label: "Miscellaneous only" },
+];
 
 export function FilterBar({
   bundle,
@@ -35,62 +26,97 @@ export function FilterBar({
   onReset: () => void;
 }) {
   const months = monthOptions(bundle.metadata.monthStart, bundle.metadata.monthEnd);
+  const campaigns = getAustinCampaigns(bundle.leadFacts);
   const set = <Key extends keyof DashboardFilters>(key: Key, value: DashboardFilters[Key]) =>
     onChange({ ...filters, [key]: value });
+  const catchment = Math.round(bundle.metadata.catchmentMinutes);
+  const modeled = Math.round(bundle.metadata.maxModeledMinutes);
+  const activeCount = Number(filters.monthStart !== bundle.metadata.monthStart)
+    + Number(filters.monthEnd !== bundle.metadata.monthEnd)
+    + Number(filters.campaign !== "all")
+    + Number(filters.outcome !== "all")
+    + Number(filters.driveScope !== "catchment");
 
+  // The bar is sticky only where that is affordable. Stacked on a phone it is
+  // most of the viewport, and pinning it there hides the map behind it.
   return (
-    <section className="panel no-print sticky top-3 z-20 mb-5 p-3.5 backdrop-blur-xl" aria-label="Dashboard filters">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1.1fr_1.3fr_1.3fr_auto_auto]">
-        <label>
+    <section className="panel no-print z-20 mb-5 p-4 backdrop-blur-xl lg:sticky lg:top-3" aria-label="Dashboard filters">
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-[0.1em] text-[#53617a]">
+          <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#eaf0ff] text-[#2855d9]"><SlidersHorizontal size={14} /></span>
+          Filter the workbook view
+        </div>
+        {activeCount > 0 ? <span className="rounded-full bg-[#2855d9] px-2.5 py-1 text-[0.65rem] font-extrabold text-white">{activeCount} active</span> : null}
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_1.4fr_1.2fr_1.2fr_auto]">
+        <div>
           <span className="field-label">From month</span>
-          <select className="select-control" value={filters.monthStart} onChange={(event) => set("monthStart", event.target.value)}>
-            {months.filter((month) => month <= filters.monthEnd).map((month) => <option key={month} value={month}>{formatMonth(month)}</option>)}
-          </select>
-        </label>
-        <label>
+          <Select value={filters.monthStart} onValueChange={(value) => set("monthStart", value)}>
+            <SelectTrigger
+            aria-label="From month"
+            ><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {months.filter((month) => month <= filters.monthEnd).map((month) => (
+                <SelectItem key={month} value={month}>{formatMonth(month)}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
           <span className="field-label">To month</span>
-          <select className="select-control" value={filters.monthEnd} onChange={(event) => set("monthEnd", event.target.value)}>
-            {months.filter((month) => month >= filters.monthStart).map((month) => <option key={month} value={month}>{formatMonth(month)}</option>)}
-          </select>
-        </label>
-        <label>
-          <span className="field-label">Facility</span>
-          <select className="select-control" value={filters.facility} onChange={(event) => set("facility", event.target.value as DashboardFilters["facility"])}>
-            <option value="all">All Austin</option>
-            <option value="leander">Leander</option>
-            <option value="pflugerville">Pflugerville</option>
-          </select>
-        </label>
-        <label>
-          <span className="field-label">Child population</span>
-          <select className="select-control" value={filters.ageBand} onChange={(event) => set("ageBand", event.target.value as DashboardFilters["ageBand"])}>
-            {AGE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
-        <label>
+          <Select value={filters.monthEnd} onValueChange={(value) => set("monthEnd", value)}>
+            <SelectTrigger
+            aria-label="To month"
+            ><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {months.filter((month) => month >= filters.monthStart).map((month) => (
+                <SelectItem key={month} value={month}>{formatMonth(month)}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
           <span className="field-label">Campaign</span>
-          <select className="select-control" value={filters.campaign} onChange={(event) => set("campaign", event.target.value)}>
-            <option value="all">All campaigns</option>
-            {bundle.campaigns.map((campaign) => <option key={campaign} value={campaign}>{campaign}</option>)}
-          </select>
-        </label>
-        <label>
-          <span className="field-label">Stage</span>
-          <select className="select-control" value={filters.stage} onChange={(event) => set("stage", event.target.value)}>
-            <option value="all">All stages</option>
-            {bundle.stages.map((stage) => <option key={stage} value={stage}>{stage}</option>)}
-          </select>
-        </label>
-        <label className="flex min-h-16 items-end gap-2 rounded-xl border border-[#d9e0ea] bg-white px-3 pb-2.5 pt-2">
-          <input
-            type="checkbox"
-            checked={filters.includeManual}
-            onChange={(event) => set("includeManual", event.target.checked)}
-            className="h-4 w-4 accent-[#2855d9]"
-          />
-          <span className="text-xs font-semibold leading-tight text-[#526078]">Include manual entries</span>
-        </label>
-        <button type="button" onClick={onReset} className="flex min-h-16 items-end justify-center gap-1.5 rounded-xl px-3 pb-3 text-xs font-bold text-[#53617a] hover:bg-[#f3f6fa]" aria-label="Reset filters">
+          <Select value={filters.campaign} onValueChange={(value) => set("campaign", value)}>
+            <SelectTrigger
+            aria-label="Campaign"
+            ><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All workbook campaigns</SelectItem>
+              {campaigns.map((campaign) => <SelectItem key={campaign} value={campaign}>{campaign}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <span className="field-label">CRM outcome</span>
+          <Select value={filters.outcome} onValueChange={(value) => set("outcome", value as OutcomeFilter)}>
+            <SelectTrigger
+            aria-label="CRM outcome"
+            ><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {OUTCOMES.map((outcome) => <SelectItem key={outcome.value} value={outcome.value}>{outcome.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <span className="field-label">Drive-time scope</span>
+          <Select value={filters.driveScope} onValueChange={(value) => set("driveScope", value as DriveScope)}>
+            <SelectTrigger
+            aria-label="Drive-time scope"
+            ><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="catchment">Within {catchment} min · catchment</SelectItem>
+              <SelectItem value="modeled">Within {modeled} min · incl. stretch</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <button
+          type="button"
+          onClick={onReset}
+          className="flex min-h-11 items-center justify-center gap-1.5 self-end rounded-xl border border-transparent px-4 text-xs font-bold text-[#53617a] transition hover:border-[#dce3ed] hover:bg-[#f3f6fa] disabled:opacity-40"
+          aria-label="Reset filters"
+          disabled={activeCount === 0}
+        >
           <RotateCcw size={14} /> Reset
         </button>
       </div>

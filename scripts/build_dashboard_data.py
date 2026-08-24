@@ -20,9 +20,21 @@ if str(ROOT) not in sys.path:
 
 from lead_pipeline import DEFAULT_WORKBOOK, WorkbookData, load_workbook_data, normalize_email, normalize_phone
 
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+
+from drive_time_bands import (
+    CATCHMENT_MINUTES,
+    MAX_MODELED_MINUTES,
+    band_for,
+    band_metadata,
+    weight_for,
+)
 
 DEMOGRAPHICS_PATH = ROOT / "data" / "census_market_demographics.csv"
 GEOJSON_PATH = ROOT / "data" / "austin_zcta.geojson"
+DRIVE_TIMES_PATH = ROOT / "data" / "facility_drive_times.csv"
+ISOCHRONES_PATH = ROOT / "data" / "facility_isochrones.geojson"
 DEFAULT_OUTPUT = ROOT / "public" / "data" / "dashboard.json"
 
 FACILITIES = (
@@ -45,6 +57,49 @@ FACILITIES = (
 )
 
 ZIP_LABELS = {
+    "76511": "Bartlett",
+    "76527": "Florence",
+    "76530": "Granger",
+    "76537": "Jarrell",
+    "76573": "Thrall",
+    "76574": "Taylor",
+    "76578": "Thorndale",
+    "78605": "Bertram",
+    "78608": "Briggs",
+    "78615": "Coupland",
+    "78617": "Del Valle",
+    "78621": "Elgin",
+    "78633": "Georgetown",
+    "78674": "Weir",
+    "78701": "Downtown Austin",
+    "78702": "East Austin",
+    "78703": "West Austin / Tarrytown",
+    "78704": "South Austin / Bouldin",
+    "78705": "UT / West Campus",
+    "78712": "UT campus",
+    "78719": "Airport / Southeast Austin",
+    "78721": "East Austin",
+    "78722": "East Austin / Cherrywood",
+    "78723": "Northeast Austin / Windsor Park",
+    "78724": "Northeast Austin",
+    "78725": "East Austin / Hornsby Bend",
+    "78726": "NW Austin / Four Points",
+    "78730": "NW Austin / River Place",
+    "78731": "Northwest Hills",
+    "78732": "Steiner Ranch",
+    "78733": "West Lake Hills",
+    "78734": "Lakeway",
+    "78735": "SW Austin / Barton Creek",
+    "78736": "SW Austin / Oak Hill",
+    "78738": "Bee Cave",
+    "78741": "Southeast Austin / Riverside",
+    "78742": "Southeast Austin",
+    "78746": "West Lake Hills",
+    "78750": "NW Austin / Anderson Mill",
+    "78751": "Hyde Park",
+    "78752": "North Austin / St. Johns",
+    "78756": "Central Austin / Rosedale",
+    "78757": "North Austin / Crestview",
     "78610": "Buda",
     "78613": "Cedar Park",
     "78626": "Georgetown",
@@ -74,6 +129,8 @@ ZIP_LABELS = {
 }
 
 FORBIDDEN_FRONTEND_KEYS = {
+    "accessToken",
+    "access_token",
     "full_name",
     "parent_name",
     "student_name",
@@ -82,6 +139,7 @@ FORBIDDEN_FRONTEND_KEYS = {
     "address_raw",
     "notes",
     "source_row",
+    "token",
     "medical_information",
 }
 
@@ -211,8 +269,17 @@ def _json_value(value: Any) -> Any:
 
 def _market_records(
     demographics: pd.DataFrame,
+    drive_times: pd.DataFrame,
     observed_zips: set[str],
 ) -> tuple[list[dict[str, Any]], set[str]]:
+    """Assemble per-ZIP market records keyed on routed drive time.
+
+    ZIPs beyond the modeled range are kept whenever leads were actually observed
+    there, so nothing a campaign produced ever vanishes from the dashboard.
+    """
+    drive_lookup = {
+        str(row.zip_code).zfill(5): row for row in drive_times.itertuples(index=False)
+    }
     records: list[dict[str, Any]] = []
     included: set[str] = set()
     for row in demographics.itertuples(index=False):
@@ -224,7 +291,31 @@ def _market_records(
             for facility in FACILITIES
         }
         nearest_id = min(distances, key=distances.get)
-        if min(distances.values()) > 40 and zip_code not in observed_zips:
+
+        routed = drive_lookup.get(zip_code)
+        drive_minutes = {
+            facility["id"]: (
+                float(getattr(routed, f"drive_minutes_{facility['id']}"))
+                if routed is not None and pd.notna(getattr(routed, f"drive_minutes_{facility['id']}"))
+                else None
+            )
+            for facility in FACILITIES
+        }
+        routed_values = [value for value in drive_minutes.values() if value is not None]
+        nearest_minutes = min(routed_values) if routed_values else None
+        nearest_by_drive = (
+            min(
+                (key for key, value in drive_minutes.items() if value is not None),
+                key=lambda key: drive_minutes[key],
+            )
+            if routed_values
+            else None
+        )
+        band = band_for(nearest_minutes)
+        weight = weight_for(nearest_minutes)
+
+        beyond_model = nearest_minutes is None or nearest_minutes > MAX_MODELED_MINUTES
+        if beyond_model and zip_code not in observed_zips:
             continue
         included.add(zip_code)
         records.append(
@@ -241,6 +332,13 @@ def _market_records(
                     "11_13": row.children_11_13,
                     "5_13": row.children_5_13,
                 },
+                "childrenMoe": getattr(row, "children_5_13_moe", None),
+                "childrenConfidence": getattr(row, "children_confidence", None),
+                "reachableChildren": (
+                    round(float(row.children_5_13) * weight)
+                    if pd.notna(row.children_5_13)
+                    else None
+                ),
                 "childDensity": {
                     "5_7": row.children_5_7_density,
                     "8_10": row.children_8_10_density,
@@ -259,6 +357,11 @@ def _market_records(
                 "distances": distances,
                 "nearestFacilityId": nearest_id,
                 "nearestFacilityMiles": distances[nearest_id],
+                "driveMinutes": drive_minutes,
+                "nearestDriveMinutes": nearest_minutes,
+                "nearestFacilityByDrive": nearest_by_drive,
+                "driveBand": band,
+                "driveWeight": weight,
             }
         )
 
@@ -273,6 +376,9 @@ def _market_records(
                 "landSquareMiles": None,
                 "totalPopulation": None,
                 "children": {"5_7": None, "8_10": None, "11_13": None, "5_13": None},
+                "childrenMoe": None,
+                "childrenConfidence": None,
+                "reachableChildren": None,
                 "childDensity": {"5_7": None, "8_10": None, "11_13": None, "5_13": None},
                 "community": {
                     "asianIndianEstimate": None,
@@ -286,15 +392,67 @@ def _market_records(
                 "distances": {"leander": None, "pflugerville": None},
                 "nearestFacilityId": None,
                 "nearestFacilityMiles": None,
+                "driveMinutes": {"leander": None, "pflugerville": None},
+                "nearestDriveMinutes": None,
+                "nearestFacilityByDrive": None,
+                "driveBand": "unknown",
+                "driveWeight": 0.0,
             }
         )
     return records, included | missing_observed
+
+
+def _scope_summary(zip_markets: list[dict[str, Any]]) -> dict[str, Any]:
+    """Summarize addressable market by drive-time band.
+
+    The headline number is the population inside the catchment the business
+    actually believes in, rather than everything a wide radius happens to touch.
+    """
+    per_band: dict[str, dict[str, Any]] = {}
+    for band in band_metadata():
+        per_band[band["id"]] = {**band, "zipCount": 0, "children": 0, "reachableChildren": 0}
+    per_band["unknown"] = {
+        "id": "unknown",
+        "label": "Drive time unavailable",
+        "maxMinutes": None,
+        "weight": 0.0,
+        "zipCount": 0,
+        "children": 0,
+        "reachableChildren": 0,
+    }
+
+    for market in zip_markets:
+        bucket = per_band.get(market.get("driveBand") or "unknown", per_band["unknown"])
+        bucket["zipCount"] += 1
+        children = market["children"].get("5_13")
+        if children is not None and pd.notna(children):
+            bucket["children"] += int(children)
+            bucket["reachableChildren"] += int(market.get("reachableChildren") or 0)
+
+    within_catchment = sum(
+        bucket["children"]
+        for bucket in per_band.values()
+        if bucket["maxMinutes"] is not None and bucket["maxMinutes"] <= CATCHMENT_MINUTES
+    )
+    # "unknown" holds observed out-of-region lead ZIPs (Dallas, Houston, out of
+    # state). They are kept as records so their leads stay visible, but their
+    # population is not part of any Austin market total.
+    modeled = [bucket for band_id, bucket in per_band.items() if band_id != "unknown"]
+    return {
+        "catchmentMinutes": CATCHMENT_MINUTES,
+        "childrenWithinCatchment": within_catchment,
+        "childrenAllBands": sum(bucket["children"] for bucket in modeled),
+        "reachableChildren": sum(bucket["reachableChildren"] for bucket in modeled),
+        "bands": list(per_band.values()),
+    }
 
 
 def build_dashboard_bundle(
     workbook_path: Path = ROOT / DEFAULT_WORKBOOK,
     demographics_path: Path = DEMOGRAPHICS_PATH,
     geojson_path: Path = GEOJSON_PATH,
+    drive_times_path: Path = DRIVE_TIMES_PATH,
+    isochrones_path: Path = ISOCHRONES_PATH,
 ) -> dict[str, Any]:
     data = load_workbook_data(workbook_path)
     if not demographics_path.exists():
@@ -333,8 +491,13 @@ def build_dashboard_bundle(
         )
 
     demographics = pd.read_csv(demographics_path, dtype={"zip_code": "string"})
+    if not drive_times_path.exists():
+        raise FileNotFoundError(
+            f"Missing {drive_times_path}. Run 'python scripts/build_drive_times.py' first."
+        )
+    drive_times = pd.read_csv(drive_times_path, dtype={"zip_code": "string"})
     observed_zips = {fact["zipCode"] for fact in lead_facts if fact["zipCode"]}
-    zip_markets, included_zips = _market_records(demographics, observed_zips)
+    zip_markets, included_zips = _market_records(demographics, drive_times, observed_zips)
 
     source_geojson = json.loads(geojson_path.read_text(encoding="utf-8"))
     geometry_features = []
@@ -348,6 +511,20 @@ def build_dashboard_bundle(
                     "geometry": feature.get("geometry"),
                 }
             )
+
+    isochrones = (
+        json.loads(isochrones_path.read_text(encoding="utf-8"))
+        if isochrones_path.exists()
+        else {"type": "FeatureCollection", "features": []}
+    )
+
+    age_release = str(demographics["age_release"].dropna().iloc[0]) if len(demographics) else ""
+    projection_note = (
+        str(demographics["age_projection_note"].dropna().iloc[0])
+        if "age_projection_note" in demographics and demographics["age_projection_note"].notna().any()
+        else ""
+    )
+    scope = _scope_summary(zip_markets)
 
     months = sorted(fact["month"] for fact in lead_facts if fact["month"])
     quality = data.data_quality
@@ -373,15 +550,21 @@ def build_dashboard_bundle(
             "sourceWorkbook": workbook_path.name,
             "monthStart": months[0] if months else "",
             "monthEnd": months[-1] if months else "",
-            "ageRelease": "2020 Decennial Census DHC PCT12",
+            "ageRelease": age_release,
+            "ageProjectionNote": projection_note,
             "communityRelease": "ACS 2024 5-year (2020-2024)",
-            "catchmentMiles": 40,
-            "privacy": "Frontend bundle contains anonymized lead facts and aggregate geography only.",
+            "catchmentMinutes": CATCHMENT_MINUTES,
+            "maxModeledMinutes": MAX_MODELED_MINUTES,
+            "driveTimeSource": "OSRM free-flow driving times; evening congestion is not modeled.",
+            "privacy": "Frontend bundle contains anonymized workbook facts and aggregate ZIP geometry only.",
         },
         "facilities": list(FACILITIES),
+        "driveBands": band_metadata(),
+        "scope": scope,
         "leadFacts": lead_facts,
         "zipMarkets": zip_markets,
         "geometry": {"type": "FeatureCollection", "features": geometry_features},
+        "isochrones": isochrones,
         "campaigns": sorted({fact["campaign"] for fact in lead_facts}),
         "stages": [
             "Joined",
@@ -427,6 +610,24 @@ def build_dashboard_bundle(
             "benchmarkGap": (
                 "Directional leads needed to reach the 75th-percentile footprint among in-catchment ZIPs "
                 "with at least 500 children ages 5-13 and observed leads."
+            ),
+            "driveBands": (
+                "ZIPs are grouped by routed driving time to the nearer facility rather than straight-line "
+                "distance, because the mile-to-minute relationship around these sites is highly uneven. "
+                "No ZIP is excluded for being far: bands are weighted, not filtered."
+            ),
+            "driveTimeCaveat": (
+                "Times are free-flow and do not model weekday evening traffic, so they understate the "
+                "real trip during practice hours. One centroid per ZIP also averages over large ZIPs."
+            ),
+            "reachableChildren": (
+                "Children ages 5-13 weighted by their drive-time band, used as the market-size term so "
+                "distant population cannot inflate an opportunity score."
+            ),
+            "ageData": (
+                "Child counts come from the latest ACS 5-year release at ZIP level, redistributed into "
+                "coaching age bands using the 2020 Decennial single-year age shape. ZIP-level age is "
+                "never published more recently than the current ACS 5-year vintage."
             ),
             "community": (
                 "Aggregate ACS selected-group reports. Categories can overlap and never identify an individual lead. "

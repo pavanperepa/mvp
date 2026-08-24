@@ -1,22 +1,26 @@
 export type AgeBand = "5_13" | "5_7" | "8_10" | "11_13";
-export type FacilityFilter = "all" | "leander" | "pflugerville";
-export type MapMetric =
-  | "uniqueLeads"
-  | "positiveLeads"
-  | "targetChildren"
-  | "childDensity"
-  | "footprint"
-  | "benchmarkGap"
-  | "southAsianShare";
+export type OutcomeFilter = "all" | "positive" | "unreachable" | "negative" | "missing" | "miscellaneous";
+export type MapMetric = "uniqueLeads" | "penetration" | "opportunity";
+export type DriveBand = "core" | "comfortable" | "stretch" | "outside" | "unknown";
+export type OpportunityAction = "Never reached" | "Grow coverage" | "Fix follow-up" | "Defend & deepen";
+
+/**
+ * The three states an executive is asked to act on: ZIPs performing at or above
+ * our own par, ZIPs producing leads below it, and ZIPs that have never produced
+ * a single enquiry. The third only exists because the ZIP universe comes from
+ * the Census, not the workbook -- a ZIP with no leads has no workbook rows.
+ */
+export type PenetrationBucket = "stronghold" | "underPenetrated" | "neverReached";
+
+/** Whether the ranking covers the 30-minute catchment or every routed ZIP. */
+export type DriveScope = "catchment" | "modeled";
 
 export interface DashboardFilters {
   monthStart: string;
   monthEnd: string;
-  facility: FacilityFilter;
-  ageBand: AgeBand;
   campaign: string;
-  stage: string;
-  includeManual: boolean;
+  outcome: OutcomeFilter;
+  driveScope: DriveScope;
 }
 
 export interface Facility {
@@ -54,6 +58,10 @@ export interface ZipMarket {
   landSquareMiles: number | null;
   totalPopulation: number | null;
   children: Record<AgeBand, number | null>;
+  childrenMoe: number | null;
+  childrenConfidence: string | null;
+  /** Children 5-13 weighted by the ZIP's drive-time band. */
+  reachableChildren: number | null;
   childDensity: Record<AgeBand, number | null>;
   community: {
     asianIndianEstimate: number | null;
@@ -67,6 +75,32 @@ export interface ZipMarket {
   distances: Record<"leander" | "pflugerville", number | null>;
   nearestFacilityId: "leander" | "pflugerville" | null;
   nearestFacilityMiles: number | null;
+  driveMinutes: Record<"leander" | "pflugerville", number | null>;
+  nearestDriveMinutes: number | null;
+  nearestFacilityByDrive: "leander" | "pflugerville" | null;
+  driveBand: DriveBand;
+  driveWeight: number;
+}
+
+export interface DriveBandDefinition {
+  id: DriveBand;
+  label: string;
+  maxMinutes: number | null;
+  weight: number;
+}
+
+export interface DriveBandScope extends DriveBandDefinition {
+  zipCount: number;
+  children: number;
+  reachableChildren: number;
+}
+
+export interface MarketScope {
+  catchmentMinutes: number;
+  childrenWithinCatchment: number;
+  childrenAllBands: number;
+  reachableChildren: number;
+  bands: DriveBandScope[];
 }
 
 export interface DashboardQuality {
@@ -104,11 +138,16 @@ export interface DashboardBundle {
     monthStart: string;
     monthEnd: string;
     ageRelease: string;
+    ageProjectionNote: string;
     communityRelease: string;
-    catchmentMiles: number;
+    catchmentMinutes: number;
+    maxModeledMinutes: number;
+    driveTimeSource: string;
     privacy: string;
   };
   facilities: Facility[];
+  driveBands: DriveBandDefinition[];
+  scope: MarketScope;
   leadFacts: LeadFact[];
   zipMarkets: ZipMarket[];
   geometry: {
@@ -119,67 +158,111 @@ export interface DashboardBundle {
       geometry: unknown;
     }>;
   };
+  isochrones: {
+    type: "FeatureCollection";
+    features: Array<{
+      type: "Feature";
+      properties: { facilityId: string; facilityName: string; minutes: number };
+      geometry: unknown;
+    }>;
+  };
   campaigns: string[];
   stages: string[];
   quality: DashboardQuality;
   methodology: Record<string, string>;
 }
 
-export type ZipAction = "Fix follow-up" | "Defend & deepen" | "Grow coverage" | "Monitor";
-
-export interface ZipStat extends ZipMarket {
-  leadEvents: number;
-  uniqueLeads: number;
-  positiveLeads: number;
-  joinedSignals: number;
-  unreachableOnly: number;
-  positiveRate: number | null;
-  unreachableRate: number | null;
-  targetChildren: number | null;
-  selectedChildDensity: number | null;
-  footprint: number | null;
-  benchmarkGap: number;
-  action: ZipAction;
-  selectedDistance: number | null;
-}
-
-export interface MonthlyMetric {
-  month: string;
-  leadEvents: number;
-  uniqueLeads: number;
-  positiveLeads: number;
-  joinedSignals: number;
-}
-
-export interface CampaignMetric {
-  campaign: string;
-  offer: string;
-  location: string;
-  leadEvents: number;
-  uniqueLeads: number;
-  positiveLeads: number;
-  joinedSignals: number;
-  unreachableOnly: number;
-  negativeOnly: number;
-  positiveRate: number;
-  statusCompleteness: number;
-  zipCompleteness: number;
-  stageCounts: Record<string, number>;
-}
-
 export interface DashboardAnalytics {
   facts: LeadFact[];
-  zipStats: ZipStat[];
-  monthly: MonthlyMetric[];
-  campaigns: CampaignMetric[];
-  benchmarkFootprint: number;
-  kpis: {
-    leadEvents: number;
-    uniqueLeads: number;
-    positiveLeads: number;
-    joinedSignals: number;
-    unreachableOnly: number;
-    zipCoverage: number;
-    selectedAgePopulation: number;
-  };
+  kpis: ExecutiveKpis;
+  zipOpportunities: ZipOpportunity[];
+  campaignPerformance: CampaignPerformance[];
+  zipOutcomes: ZipOutcome[];
+  campaignZipCells: CampaignZipCell[];
+  campaigns: string[];
+  zipCodes: string[];
+  penetrationBenchmark: number;
+  scopeInView: MarketScope;
+  penetration: PenetrationSummary;
+}
+
+export interface BucketSummary {
+  zipCount: number;
+  children: number;
+  uniqueLeads: number;
+  /** Leads still needed for every ZIP in the bucket to reach internal par. */
+  leadGap: number;
+}
+
+/**
+ * The headline answer: how much of the child population inside the catchment we
+ * reach, and how that splits across the three buckets.
+ */
+export interface PenetrationSummary {
+  scopeMinutes: number;
+  zipCount: number;
+  children: number;
+  uniqueLeads: number;
+  leadsPerThousand: number | null;
+  benchmark: number;
+  stronghold: BucketSummary;
+  underPenetrated: BucketSummary;
+  neverReached: BucketSummary;
+  /** Share of all in-scope leads produced by stronghold ZIPs. */
+  strongholdLeadShare: number | null;
+}
+
+export interface ExecutiveKpis {
+  uniqueLeads: number;
+  positiveLeads: number;
+  joinSignals: number;
+  unknownOutcomes: number;
+  zipCoverage: number;
+}
+
+export interface CampaignBreakdown {
+  campaign: string;
+  uniqueLeads: number;
+}
+
+export interface ZipOutcome {
+  zipCode: string;
+  area: string;
+  uniqueLeads: number;
+  campaignBreakdown: CampaignBreakdown[];
+}
+
+export interface ZipOpportunity extends ZipOutcome {
+  positiveLeads: number;
+  joinSignals: number;
+  unknownOutcomes: number;
+  positiveRate: number | null;
+  unknownRate: number | null;
+  youthPopulation: number | null;
+  reachableChildren: number | null;
+  penetrationPerThousand: number | null;
+  opportunityGap: number;
+  opportunityScore: number;
+  action: OpportunityAction;
+  bucket: PenetrationBucket;
+  nearestFacilityId: "leander" | "pflugerville" | null;
+  nearestFacilityMiles: number | null;
+  nearestDriveMinutes: number | null;
+  driveBand: DriveBand;
+}
+
+export interface CampaignPerformance {
+  campaign: string;
+  uniqueLeads: number;
+  positiveLeads: number;
+  joinSignals: number;
+  unknownOutcomes: number;
+  positiveRate: number | null;
+  unknownRate: number | null;
+}
+
+export interface CampaignZipCell {
+  campaign: string;
+  zipCode: string;
+  uniqueLeads: number;
 }

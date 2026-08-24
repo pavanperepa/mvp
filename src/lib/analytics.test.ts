@@ -1,68 +1,234 @@
 import { describe, expect, it } from "vitest";
-import { computeDashboardAnalytics, filterLeadFacts, percentile } from "./analytics";
+import {
+  attributedLeadFacts,
+  computeDashboardAnalytics,
+  filterLeadFacts,
+  getAustinCampaigns,
+  formatMonth,
+  monthOptions,
+} from "./analytics";
 import type { DashboardBundle, DashboardFilters, LeadFact, ZipMarket } from "@/types/dashboard";
 
 const fact = (overrides: Partial<LeadFact>): LeadFact => ({
-  eventId: "L1", contactId: "H1", month: "2026-01", zipCode: "78641", campaign: "Academy",
-  campaignLocation: "Leander / Austin", offer: "Academy / coaching", stage: "Interested", positive: true,
-  joinedSignal: false, noAnswerSignal: false, hasWhatsappActivity: false, manualEntry: false,
-  knownAgeBands: [], unvalidatedPflugervilleAgeLabels: [], ...overrides,
+  eventId: "L1",
+  contactId: "H1",
+  month: "2025-09",
+  zipCode: "78641",
+  campaign: "Austin Academy",
+  campaignLocation: "Leander / Austin",
+  offer: "Academy / coaching",
+  stage: "Interested",
+  positive: true,
+  joinedSignal: false,
+  noAnswerSignal: false,
+  hasWhatsappActivity: false,
+  manualEntry: false,
+  knownAgeBands: [],
+  unvalidatedPflugervilleAgeLabels: [],
+  ...overrides,
 });
 
-const market = (zipCode: string, children: number, distance: number): ZipMarket => ({
-  zipCode, area: "Test", latitude: 30.5, longitude: -97.7, landSquareMiles: 10, totalPopulation: 20_000,
-  children: { "5_7": children / 3, "8_10": children / 3, "11_13": children / 3, "5_13": children },
-  childDensity: { "5_7": children / 30, "8_10": children / 30, "11_13": children / 30, "5_13": children / 10 },
-  community: { asianIndianEstimate: 1000, asianIndianMoe: 100, asianIndianShare: 0.05, selectedSouthAsianEstimate: 1500, selectedSouthAsianMoe: 150, selectedSouthAsianShare: 0.075, confidence: "High" },
-  distances: { leander: distance, pflugerville: distance + 5 }, nearestFacilityId: "leander", nearestFacilityMiles: distance,
+const market = (zipCode: string): ZipMarket => ({
+  zipCode,
+  area: zipCode === "78641" ? "Leander" : "Pflugerville",
+  latitude: 30.5,
+  longitude: -97.7,
+  landSquareMiles: 10,
+  totalPopulation: 20_000,
+  children: { "5_7": 300, "8_10": 300, "11_13": 300, "5_13": 900 },
+  childDensity: { "5_7": 30, "8_10": 30, "11_13": 30, "5_13": 90 },
+  community: {
+    asianIndianEstimate: 1000,
+    asianIndianMoe: 100,
+    asianIndianShare: 0.05,
+    selectedSouthAsianEstimate: 1500,
+    selectedSouthAsianMoe: 150,
+    selectedSouthAsianShare: 0.075,
+    confidence: "High",
+  },
+  distances: { leander: 10, pflugerville: 15 },
+  nearestFacilityId: "leander",
+  nearestFacilityMiles: 10,
+  childrenMoe: 90,
+  childrenConfidence: "High",
+  reachableChildren: 900,
+  driveMinutes: { leander: 12, pflugerville: 20 },
+  nearestDriveMinutes: 12,
+  nearestFacilityByDrive: "leander",
+  driveBand: "core",
+  driveWeight: 1,
 });
 
 const facts: LeadFact[] = [
-  fact({ eventId: "L1", contactId: "H1" }),
-  fact({ eventId: "L2", contactId: "H1", stage: "Trial" }),
-  ...Array.from({ length: 9 }, (_, index) => fact({ eventId: `LA${index}`, contactId: `HA${index + 2}` })),
-  fact({ eventId: "LB", contactId: "HB", zipCode: "78660", campaign: "Austin Manual Entry", manualEntry: true }),
+  fact({ eventId: "L1", contactId: "H1", month: "2025-09", zipCode: "" }),
+  fact({ eventId: "L2", contactId: "H1", month: "2025-10", zipCode: "78641" }),
+  fact({ eventId: "L3", contactId: "H2", month: "2025-12", zipCode: "78660", campaign: "Pflugerville Camp", campaignLocation: "Pflugerville", positive: false, stage: "Unreachable / pending" }),
+  fact({ eventId: "L4", contactId: "H3", month: "2025-11", zipCode: "78641", positive: false, stage: "Status missing" }),
+  fact({ eventId: "L5", contactId: "H4", month: "2025-11", zipCode: "78641", positive: false, stage: "Negative / disqualified" }),
+  fact({ eventId: "L6", contactId: "H5", month: "2025-11", campaign: "Houston Camp", campaignLocation: "Houston" }),
+  fact({ eventId: "L7", contactId: "H6", month: "2025-11", campaign: "Austin Manual Entry", manualEntry: true }),
 ];
 
 const bundle: DashboardBundle = {
-  metadata: { title: "Test", generatedAt: "2026-01-01", sourceWorkbook: "test.xlsx", monthStart: "2026-01", monthEnd: "2026-02", ageRelease: "2020", communityRelease: "2024", catchmentMiles: 40, privacy: "safe" },
-  facilities: [
-    { id: "leander", name: "Leander", shortName: "Leander", address: "Address", latitude: 30.5, longitude: -97.7 },
-    { id: "pflugerville", name: "Pflugerville", shortName: "Pflugerville", address: "Address", latitude: 30.5, longitude: -97.5 },
+  metadata: {
+    title: "Test",
+    generatedAt: "2026-01-01",
+    sourceWorkbook: "test.xlsx",
+    monthStart: "2025-09",
+    monthEnd: "2025-12",
+    ageRelease: "ACS 2024 5-year B09001",
+    ageProjectionNote: "",
+    communityRelease: "2024",
+    catchmentMinutes: 30,
+    maxModeledMinutes: 45,
+    driveTimeSource: "OSRM free-flow driving times.",
+    privacy: "safe",
+  },
+  facilities: [],
+  driveBands: [
+    { id: "core", label: "Core", maxMinutes: 15, weight: 1 },
+    { id: "comfortable", label: "Comfortable", maxMinutes: 30, weight: 0.6 },
+    { id: "stretch", label: "Stretch", maxMinutes: 45, weight: 0.2 },
+    { id: "outside", label: "Outside", maxMinutes: null, weight: 0 },
   ],
-  leadFacts: facts, zipMarkets: [market("78641", 1000, 10), market("78660", 2000, 15)], geometry: { type: "FeatureCollection", features: [] },
-  campaigns: ["Academy", "Austin Manual Entry"], stages: ["Interested", "Trial"],
-  quality: {} as DashboardBundle["quality"], methodology: {},
+  scope: {
+    catchmentMinutes: 30,
+    childrenWithinCatchment: 1800,
+    childrenAllBands: 1800,
+    reachableChildren: 1800,
+    bands: [],
+  },
+  leadFacts: facts,
+  zipMarkets: [market("78641"), market("78660")],
+  geometry: {
+    type: "FeatureCollection",
+    features: ["78641", "78660"].map((zipCode) => ({ type: "Feature", properties: { zipCode }, geometry: null })),
+  },
+  isochrones: { type: "FeatureCollection", features: [] },
+  campaigns: [],
+  stages: [],
+  quality: {} as DashboardBundle["quality"],
+  methodology: {},
 };
-const filters: DashboardFilters = { monthStart: "2026-01", monthEnd: "2026-02", facility: "all", ageBand: "5_13", campaign: "all", stage: "all", includeManual: false };
 
-describe("dashboard analytics", () => {
-  it("calculates percentiles with interpolation", () => expect(percentile([0, 10], 0.75)).toBe(7.5));
+const filters: DashboardFilters = {
+  monthStart: "2025-09",
+  monthEnd: "2025-12",
+  campaign: "all",
+  outcome: "all",
+  driveScope: "catchment",
+};
 
-  it("excludes manual entries and deduplicates contacts", () => {
-    expect(filterLeadFacts(facts, filters)).toHaveLength(11);
-    const result = computeDashboardAnalytics(bundle, filters);
-    expect(result.kpis.leadEvents).toBe(11);
-    expect(result.kpis.uniqueLeads).toBe(10);
-    expect(result.kpis.positiveLeads).toBe(10);
+describe("Austin CRM analytics", () => {
+  it("uses inclusive month boundaries and rejects out-of-order month lists", () => {
+    expect(filterLeadFacts(facts, filters).map((row) => row.eventId)).toEqual(["L1", "L2", "L3", "L4", "L5"]);
+    expect(monthOptions("2025-09", "2025-12")).toEqual(["2025-09", "2025-10", "2025-11", "2025-12"]);
+    expect(monthOptions("2025-12", "2025-09")).toEqual([]);
+    expect(formatMonth("2025-09")).toBe("Sep 2025");
   });
 
-  it("uses the selected age population without age-filtering historical leads", () => {
-    const result = computeDashboardAnalytics(bundle, { ...filters, ageBand: "5_7" });
-    expect(result.kpis.uniqueLeads).toBe(10);
-    expect(result.kpis.selectedAgePopulation).toBeCloseTo(1000);
+  it("excludes Houston, unclassified, and manual acquisition rows", () => {
+    const scoped = filterLeadFacts(facts, filters);
+    expect(scoped.some((row) => row.campaign === "Houston Camp")).toBe(false);
+    expect(scoped.some((row) => row.manualEntry)).toBe(false);
+    expect(getAustinCampaigns(facts)).toEqual(["Austin Academy", "Pflugerville Camp"]);
   });
 
-  it("flags large low-coverage ZIPs for growth", () => {
-    const result = computeDashboardAnalytics(bundle, filters);
-    const lowCoverage = result.zipStats.find((zip) => zip.zipCode === "78660");
-    expect(lowCoverage?.action).toBe("Grow coverage");
-    expect(lowCoverage?.benchmarkGap).toBeGreaterThan(0);
+  it("deduplicates contacts and uses one campaign/ZIP attribution", () => {
+    const scoped = filterLeadFacts(facts, filters);
+    const attributed = attributedLeadFacts(scoped);
+    expect(attributed).toHaveLength(4);
+    expect(attributed.find((row) => row.contactId === "H1")?.zipCode).toBe("78641");
+
+    const analytics = computeDashboardAnalytics(bundle, filters);
+    expect(analytics.kpis.uniqueLeads).toBe(4);
+    expect(analytics.zipOutcomes.reduce((sum, zip) => sum + zip.uniqueLeads, 0)).toBe(4);
+    expect(analytics.campaignZipCells.reduce((sum, cell) => sum + cell.uniqueLeads, 0)).toBe(4);
   });
 
-  it("keeps campaign and monthly totals synchronized", () => {
-    const result = computeDashboardAnalytics(bundle, filters);
-    expect(result.campaigns[0].uniqueLeads).toBe(result.kpis.uniqueLeads);
-    expect(result.monthly.reduce((sum, month) => sum + month.leadEvents, 0)).toBe(result.kpis.leadEvents);
+  it("filters outcomes using the deduplicated contact history", () => {
+    expect(computeDashboardAnalytics(bundle, { ...filters, outcome: "positive" }).kpis.uniqueLeads).toBe(1);
+    expect(computeDashboardAnalytics(bundle, { ...filters, outcome: "unreachable" }).kpis.uniqueLeads).toBe(1);
+    expect(computeDashboardAnalytics(bundle, { ...filters, outcome: "negative" }).kpis.uniqueLeads).toBe(1);
+    expect(computeDashboardAnalytics(bundle, { ...filters, outcome: "missing" }).kpis.uniqueLeads).toBe(1);
+    expect(computeDashboardAnalytics(bundle, { ...filters, outcome: "miscellaneous" }).kpis.uniqueLeads).toBe(0);
+  });
+
+  it("builds transparent ZIP penetration and campaign outcome metrics", () => {
+    const analytics = computeDashboardAnalytics(bundle, filters);
+    expect(analytics.kpis).toMatchObject({ uniqueLeads: 4, positiveLeads: 1, unknownOutcomes: 1, zipCoverage: 1 });
+    expect(analytics.zipOpportunities.find((zip) => zip.zipCode === "78641")).toMatchObject({
+      uniqueLeads: 3,
+      positiveLeads: 1,
+      unknownOutcomes: 1,
+      youthPopulation: 900,
+    });
+    expect(analytics.campaignPerformance.find((campaign) => campaign.campaign === "Austin Academy")).toMatchObject({
+      uniqueLeads: 3,
+      positiveLeads: 1,
+      unknownOutcomes: 1,
+    });
+  });
+
+});
+
+describe("drive-time banding", () => {
+  it("discounts a distant ZIP without dropping it from the ranking", () => {
+    const near = { ...market("78641"), nearestDriveMinutes: 12, driveBand: "core" as const, driveWeight: 1, reachableChildren: 900 };
+    const far = { ...market("78660"), nearestDriveMinutes: 40, driveBand: "stretch" as const, driveWeight: 0.2, reachableChildren: 180 };
+    const scoped = computeDashboardAnalytics({ ...bundle, zipMarkets: [near, far] }, { ...filters, driveScope: "modeled" });
+
+    // Both ZIPs survive; the far one simply scores lower on market size.
+    expect(scoped.zipOpportunities.map((zip) => zip.zipCode).sort()).toEqual(["78641", "78660"]);
+    const farRow = scoped.zipOpportunities.find((zip) => zip.zipCode === "78660");
+    expect(farRow?.reachableChildren).toBe(180);
+    expect(farRow?.driveBand).toBe("stretch");
+  });
+
+  it("excludes ZIPs beyond the modeled drive range from the ranking", () => {
+    const unroutable = { ...market("78660"), nearestDriveMinutes: 90, driveBand: "outside" as const, driveWeight: 0 };
+    const scoped = computeDashboardAnalytics({ ...bundle, zipMarkets: [market("78641"), unroutable] }, { ...filters, driveScope: "modeled" });
+    expect(scoped.zipOpportunities.map((zip) => zip.zipCode)).toEqual(["78641"]);
+  });
+
+  it("summarizes scope over the ZIPs actually in view", () => {
+    const scoped = computeDashboardAnalytics(bundle, filters);
+    expect(scoped.scopeInView.catchmentMinutes).toBe(30);
+    expect(scoped.scopeInView.childrenWithinCatchment).toBeGreaterThan(0);
+  });
+});
+
+describe("penetration buckets", () => {
+  const reached = { ...market("78641"), nearestDriveMinutes: 12 };
+  const untouched = { ...market("79999"), nearestDriveMinutes: 20, driveBand: "comfortable" as const, driveWeight: 0.6, reachableChildren: 540 };
+
+  it("separates a ZIP with no leads at all from one that is merely quiet", () => {
+    const scoped = computeDashboardAnalytics({ ...bundle, zipMarkets: [reached, market("78660"), untouched] }, filters);
+    const never = scoped.zipOpportunities.find((zip) => zip.zipCode === "79999");
+    expect(never).toMatchObject({ uniqueLeads: 0, bucket: "neverReached", action: "Never reached" });
+    // A ZIP the Census knows about but the workbook does not must still appear.
+    expect(scoped.penetration.neverReached).toMatchObject({ zipCount: 1, children: 900 });
+  });
+
+  it("reports reach against the child population rather than against itself", () => {
+    const scoped = computeDashboardAnalytics({ ...bundle, zipMarkets: [reached, market("78660"), untouched] }, filters);
+    expect(scoped.penetration.children).toBe(2700);
+    expect(scoped.penetration.uniqueLeads).toBe(4);
+    expect(scoped.penetration.leadsPerThousand).toBeCloseTo(1.481, 2);
+    expect(scoped.penetration.strongholdLeadShare).toBeGreaterThan(0);
+    expect(
+      scoped.penetration.stronghold.uniqueLeads
+      + scoped.penetration.underPenetrated.uniqueLeads
+      + scoped.penetration.neverReached.uniqueLeads,
+    ).toBe(scoped.penetration.uniqueLeads);
+  });
+
+  it("defaults the ranking to the catchment and widens only when asked", () => {
+    const stretch = { ...market("78660"), nearestDriveMinutes: 40, driveBand: "stretch" as const, driveWeight: 0.2, reachableChildren: 180 };
+    const markets = [reached, stretch];
+    expect(computeDashboardAnalytics({ ...bundle, zipMarkets: markets }, filters).zipOpportunities.map((zip) => zip.zipCode)).toEqual(["78641"]);
+    expect(
+      computeDashboardAnalytics({ ...bundle, zipMarkets: markets }, { ...filters, driveScope: "modeled" }).zipOpportunities.map((zip) => zip.zipCode).sort(),
+    ).toEqual(["78641", "78660"]);
   });
 });
