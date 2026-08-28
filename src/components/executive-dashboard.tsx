@@ -5,6 +5,7 @@ import { MapPin, ShieldCheck, Target } from "lucide-react";
 import { motion } from "motion/react";
 import { computeDashboardAnalytics, formatMonth } from "@/lib/analytics";
 import type {
+  Audience,
   DashboardBundle,
   DashboardFilters,
   MapMetric,
@@ -33,6 +34,10 @@ function defaultFilters(bundle: DashboardBundle): DashboardFilters {
     // The catchment, not the modeled maximum: including 45-minute ZIPs by
     // default dilutes every ratio on the page with families who will not drive.
     driveScope: "catchment",
+    // The cricket-affinity market, not every child in the catchment. Registrations
+    // are almost entirely South Asian families, so the full child population is a
+    // denominator the business has never actually sold into.
+    audience: bundle.metadata.defaultAudience ?? "cricket",
   };
 }
 
@@ -50,7 +55,7 @@ function LoadingState() {
   );
 }
 
-function SelectedZipCard({ zip, benchmark }: { zip: ZipOpportunity | null; benchmark: number }) {
+function SelectedZipCard({ zip, benchmark, audience }: { zip: ZipOpportunity | null; benchmark: number; audience: Audience }) {
   if (!zip) {
     return (
       <aside className="grid min-h-[520px] place-items-center rounded-[16px] bg-[#f7f9fc] p-8 text-center">
@@ -59,7 +64,7 @@ function SelectedZipCard({ zip, benchmark }: { zip: ZipOpportunity | null; bench
     );
   }
   const metrics = [
-    ["Children 5–13", number(zip.youthPopulation)],
+    [`${audience.shortLabel} 5–13`, number(zip.youthPopulation)],
     ["Reachable children", number(zip.reachableChildren)],
     ["Family enquiries", number(zip.uniqueLeads)],
     ["Positive intent", number(zip.positiveLeads)],
@@ -118,6 +123,10 @@ export function ExecutiveDashboard() {
   const selectedOpportunity = analytics.zipOpportunities.find((zip) => zip.zipCode === activeSelectedZip) ?? null;
   const reset = () => { setFilters(defaultFilters(bundle)); setSelectedZip(null); setMapMetric("penetration"); setBucket("all"); };
   const scopeMinutes = Math.round(analytics.penetration.scopeMinutes);
+  // Falls back to a generic label so a bundle built before audiences existed
+  // still renders sensible copy instead of "undefined children".
+  const audience: Audience = bundle.audiences?.find((item) => item.id === filters.audience)
+    ?? { id: filters.audience, label: "All children 5-13", shortLabel: "children", description: "" };
 
   return (
     <main>
@@ -126,7 +135,7 @@ export function ExecutiveDashboard() {
           <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}>
             <div className="text-[0.68rem] font-extrabold uppercase tracking-[0.16em] text-[#8fb1ff]">Prime 22 Yards Austin</div>
             <h1 className="mt-1 text-[clamp(1.55rem,3vw,2.35rem)] font-black tracking-[-0.045em]">How much of our market are we actually reaching?</h1>
-            <p className="mt-1 text-xs text-[#aebbd0]">Leander + Pflugerville · family enquiries against the children who live within driving distance</p>
+            <p className="mt-1 text-xs text-[#aebbd0]">Leander + Pflugerville · family enquiries against the cricket-playing families who live within driving distance</p>
           </motion.div>
           <motion.div initial={{ opacity: 0, x: 8 }} animate={{ opacity: 1, x: 0 }} className="flex flex-wrap items-center gap-2 text-[0.72rem]">
             <span className="rounded-full border border-white/15 bg-white/8 px-3 py-2">{formatMonth(filters.monthStart)} – {formatMonth(filters.monthEnd)}</span>
@@ -137,17 +146,18 @@ export function ExecutiveDashboard() {
       </header>
 
       <div className="dashboard-shell">
-        <ReadThisFirst bundle={bundle} kpis={analytics.kpis} />
+        <ReadThisFirst bundle={bundle} kpis={analytics.kpis} audience={audience} marketChildren={analytics.penetration.children} />
 
         <FilterBar bundle={bundle} filters={filters} onChange={(next) => { setFilters(next); setSelectedZip(null); }} onReset={reset} />
 
         <PenetrationSummaryBand
+          audience={audience}
           summary={analytics.penetration}
           activeBucket={bucket}
           onSelectBucket={(next) => setBucket((current) => (current === next ? "all" : next))}
         />
 
-        <MarketScopePanel scope={analytics.scopeInView} driveTimeNote={bundle.metadata.driveTimeSource} />
+        <MarketScopePanel scope={analytics.scopeInView} driveTimeNote={bundle.metadata.driveTimeSource} audience={audience} />
 
         <section className="panel mb-5 overflow-hidden p-4 lg:p-5">
           <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
@@ -156,13 +166,14 @@ export function ExecutiveDashboard() {
           </div>
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_350px]">
             <MarketMap bundle={bundle} rows={analytics.zipOpportunities} metric={mapMetric} selectedZip={activeSelectedZip} onMetricChange={setMapMetric} onSelectZip={setSelectedZip} />
-            <SelectedZipCard zip={selectedOpportunity} benchmark={analytics.penetrationBenchmark} />
+            <SelectedZipCard zip={selectedOpportunity} benchmark={analytics.penetrationBenchmark} audience={audience} />
           </div>
         </section>
 
         <section className="panel mb-5 p-4 lg:p-5">
           <div className="mb-4"><div className="section-kicker">Where to act next</div><h2 className="section-title mt-1">ZIP opportunity ranking</h2></div>
           <OpportunityTable
+            audience={audience}
             rows={analytics.zipOpportunities}
             selectedZip={activeSelectedZip}
             onSelectZip={setSelectedZip}

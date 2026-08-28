@@ -1,7 +1,7 @@
 "use client";
 
 import { Car, Info } from "lucide-react";
-import type { DriveBand, MarketScope } from "@/types/dashboard";
+import type { Audience, DriveBand, MarketScope } from "@/types/dashboard";
 
 const BAND_COLOR: Record<DriveBand, string> = {
   core: "#0b8f72",
@@ -21,7 +21,7 @@ function compact(value: number): string {
  * Bands are shown rather than a single filtered total so a ZIP that sits just
  * outside the catchment stays visible and arguable, instead of disappearing.
  */
-export function MarketScopePanel({ scope, driveTimeNote }: { scope: MarketScope; driveTimeNote: string }) {
+export function MarketScopePanel({ scope, driveTimeNote, audience }: { scope: MarketScope; driveTimeNote: string; audience: Audience }) {
   // "unknown" holds far-flung ZIPs that were never routed; showing it as a bar
   // would imply an addressable market that the weights already set to zero.
   const bands = scope.bands.filter((band) => band.zipCount > 0 && band.id !== "unknown");
@@ -35,11 +35,12 @@ export function MarketScopePanel({ scope, driveTimeNote }: { scope: MarketScope;
           <h2 className="section-title mt-1">Who can actually get here</h2>
           <p className="muted mt-1 text-xs">
             Families rarely travel more than {Math.round(scope.catchmentMinutes)} minutes, so market size is
-            reported by routed drive time rather than map distance.
+            reported by routed drive time rather than map distance. Counts below are{" "}
+            <strong className="text-[#44546e]">{audience.label.toLowerCase()}</strong>, not the whole child population.
           </p>
         </div>
         <div className="flex items-center gap-2 rounded-full bg-[#e2f5ef] px-3 py-1.5 text-[0.69rem] font-bold text-[#08765f]">
-          <Car size={14} /> {compact(scope.childrenWithinCatchment)} children within {Math.round(scope.catchmentMinutes)} min
+          <Car size={14} /> {compact(scope.childrenWithinCatchment)} {audience.shortLabel.toLowerCase()} within {Math.round(scope.catchmentMinutes)} min
         </div>
       </div>
 
@@ -47,7 +48,7 @@ export function MarketScopePanel({ scope, driveTimeNote }: { scope: MarketScope;
         <div className="rounded-xl border border-[#e2e7ef] bg-white p-3">
           <div className="text-[0.62rem] font-bold uppercase tracking-[0.06em] text-[#7a8699]">Within catchment</div>
           <div className="mt-1 text-2xl font-black text-[#203554]">{compact(scope.childrenWithinCatchment)}</div>
-          <div className="mt-0.5 text-[0.66rem] text-[#788499]">children 5–13 inside {Math.round(scope.catchmentMinutes)} min</div>
+          <div className="mt-0.5 text-[0.66rem] text-[#788499]">{audience.shortLabel.toLowerCase()} 5–13 inside {Math.round(scope.catchmentMinutes)} min</div>
         </div>
         {scope.childrenAllBands > scope.childrenWithinCatchment ? (
           <div className="rounded-xl border border-[#e2e7ef] bg-white p-3">
@@ -82,7 +83,7 @@ export function MarketScopePanel({ scope, driveTimeNote }: { scope: MarketScope;
               />
             </div>
             <div className="w-44 shrink-0 text-right text-[0.7rem] text-[#5b6a82]">
-              <strong className="text-[#203554]">{compact(band.children)}</strong> children · {band.zipCount} ZIPs ·{" "}
+              <strong className="text-[#203554]">{compact(band.children)}</strong> {audience.shortLabel.toLowerCase()} · {band.zipCount} ZIPs ·{" "}
               <span title="Share of this band counted toward market size">×{band.weight.toFixed(2)}</span>
             </div>
           </div>

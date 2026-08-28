@@ -1,5 +1,5 @@
 import { CircleSlash, Target, TrendingUp, Users } from "lucide-react";
-import type { PenetrationBucket, PenetrationSummary } from "@/types/dashboard";
+import type { Audience, PenetrationBucket, PenetrationSummary } from "@/types/dashboard";
 
 const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 0 });
 
@@ -20,10 +20,12 @@ export function PenetrationSummaryBand({
   summary,
   onSelectBucket,
   activeBucket,
+  audience,
 }: {
   summary: PenetrationSummary;
   onSelectBucket: (bucket: PenetrationBucket) => void;
   activeBucket: PenetrationBucket | "all";
+  audience: Audience;
 }) {
   const cards = [
     {
@@ -31,8 +33,8 @@ export function PenetrationSummaryBand({
       bucket: null,
       icon: Users,
       value: count(summary.children),
-      label: "Children within reach",
-      detail: `Ages 5–13 across ${summary.zipCount} ZIPs inside ${Math.round(summary.scopeMinutes)} minutes' drive`,
+      label: `${audience.shortLabel} within reach`,
+      detail: `${audience.label}, ages 5–13, across ${summary.zipCount} ZIPs inside ${Math.round(summary.scopeMinutes)} minutes' drive`,
       tone: "bg-[#eaf0ff] text-[#2855d9]",
     },
     {
@@ -40,7 +42,7 @@ export function PenetrationSummaryBand({
       bucket: null,
       icon: Target,
       value: summary.leadsPerThousand == null ? "—" : summary.leadsPerThousand.toFixed(1),
-      label: "Leads per 1,000 children",
+      label: `Leads per 1,000 ${audience.shortLabel.toLowerCase()}`,
       detail: `${count(summary.uniqueLeads)} family enquiries from that population in total`,
       tone: "bg-[#e3f6f1] text-[#0b8f72]",
     },

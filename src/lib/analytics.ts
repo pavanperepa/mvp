@@ -1,4 +1,6 @@
 import type {
+  AudienceEstimate,
+  AudienceId,
   CampaignBreakdown,
   CampaignPerformance,
   CampaignZipCell,
@@ -7,6 +9,7 @@ import type {
   DashboardFilters,
   DriveScope,
   LeadFact,
+  ZipMarket,
   MarketScope,
   OutcomeFilter,
   PenetrationSummary,
@@ -36,6 +39,43 @@ export function percentile(values: number[], probability: number): number {
   const upper = Math.ceil(index);
   if (lower === upper) return sorted[lower];
   return sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower);
+}
+
+const EMPTY_AUDIENCE: AudienceEstimate = {
+  children: null,
+  moe: null,
+  confidence: null,
+  reachableChildren: null,
+};
+
+/**
+ * A ZIP's market size for one audience.
+ *
+ * Bundles built before audiences existed have no `audiences` key, so this falls
+ * back to the full child population rather than reporting every ZIP as empty.
+ */
+export function audienceEstimate(market: ZipMarket, audience: AudienceId): AudienceEstimate {
+  const estimate = market.audiences?.[audience];
+  if (estimate) return estimate;
+  if (audience !== "all") return EMPTY_AUDIENCE;
+  return {
+    children: market.children["5_13"],
+    moe: market.childrenMoe,
+    confidence: market.childrenConfidence,
+    reachableChildren: market.reachableChildren,
+  };
+}
+
+/**
+ * Minimum audience population for a ZIP to help set par.
+ *
+ * Expressed as a share of the audience's own median ZIP so it means the same
+ * thing whether the denominator is 157,000 children or 800. Capped at the
+ * original 500 so behavior is unchanged for the full child population.
+ */
+export function audienceFloor(populations: number[]): number {
+  const median = percentile(populations, 0.5);
+  return Math.min(500, Math.max(25, Math.round(median * 0.35)));
 }
 
 export function isAustinFact(fact: LeadFact): boolean {
@@ -200,6 +240,7 @@ function buildZipOpportunities(
   contacts: Map<string, ContactRollup>,
   campaignBreakdowns: Map<string, CampaignBreakdown[]>,
   driveScope: DriveScope,
+  audience: AudienceId,
 ): { rows: ZipOpportunity[]; benchmark: number } {
   const byZip = new Map<string, LeadFact[]>();
   for (const fact of attributed) {
@@ -218,14 +259,18 @@ function buildZipOpportunities(
   const modeled = bundle.zipMarkets.filter((market) =>
     market.nearestDriveMinutes !== null
     && market.nearestDriveMinutes <= scopeCeiling
-    && market.children["5_13"] !== null,
+    && audienceEstimate(market, audience).children !== null,
   );
   const initial = modeled.map((market) => {
     const rows = byZip.get(market.zipCode) ?? [];
     const uniqueLeads = rows.length;
     const outcomes = outcomeCounts(rows.map((row) => row.contactId), contacts);
-    const youthPopulation = market.children["5_13"];
-    const reachableChildren = market.reachableChildren
+    // Everything downstream -- penetration, par, opportunity score -- is measured
+    // against the selected audience, so switching it re-ranks the board rather
+    // than merely relabeling it.
+    const estimate = audienceEstimate(market, audience);
+    const youthPopulation = estimate.children;
+    const reachableChildren = estimate.reachableChildren
       ?? Math.round(numberOrZero(youthPopulation) * market.driveWeight);
     return {
       market,
@@ -233,11 +278,16 @@ function buildZipOpportunities(
       outcomes,
       youthPopulation,
       reachableChildren,
+      marketConfidence: estimate.confidence,
       penetration: youthPopulation && youthPopulation > 0 ? (1_000 * uniqueLeads) / youthPopulation : null,
     };
   });
+  // The floor keeps tiny ZIPs from setting par with a freak rate. It was sized
+  // for the full child population, so it scales with the audience -- a fixed 500
+  // would leave no qualifying ZIP once a single detailed group is selected.
+  const populationFloor = audienceFloor(initial.map((row) => numberOrZero(row.youthPopulation)));
   const observedPenetration = initial
-    .filter((row) => row.uniqueLeads > 0 && numberOrZero(row.youthPopulation) >= 500 && row.penetration !== null)
+    .filter((row) => row.uniqueLeads > 0 && numberOrZero(row.youthPopulation) >= populationFloor && row.penetration !== null)
     .map((row) => numberOrZero(row.penetration));
   const benchmark = percentile(observedPenetration, 0.75);
   const populationCeiling = Math.max(percentile(initial.map((row) => numberOrZero(row.reachableChildren)), 0.9), 1);
@@ -246,7 +296,7 @@ function buildZipOpportunities(
     contacts.size,
   ) ?? 0;
 
-  const rows: ZipOpportunity[] = initial.map(({ market, uniqueLeads, outcomes, youthPopulation, reachableChildren, penetration }) => {
+  const rows: ZipOpportunity[] = initial.map(({ market, uniqueLeads, outcomes, youthPopulation, reachableChildren, marketConfidence, penetration }) => {
     // The gap is stated against reachable children, so it never promises leads
     // from families who would have to drive further than they are willing to.
     const expectedAtBenchmark = benchmark > 0
@@ -284,6 +334,7 @@ function buildZipOpportunities(
       unknownRate,
       youthPopulation,
       reachableChildren,
+      marketConfidence,
       penetrationPerThousand: penetration,
       opportunityGap,
       opportunityScore,
@@ -395,6 +446,7 @@ export function computeDashboardAnalytics(
     contacts,
     campaignBreakdowns,
     filters.driveScope,
+    filters.audience,
   );
   const contactRows = [...contacts.values()];
   const mappedContacts = attributed.filter((fact) => /^\d{5}$/.test(fact.zipCode)).length;

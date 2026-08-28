@@ -25,17 +25,19 @@ system.
 The page reads top to bottom as an argument:
 
 1. **Read this first** — what a lead is and is not, the date window, why two data
-   sources are used, the drive-time rule, the two known coverage gaps, and the
-   fact that ancestry affects no ranking. Everything a first-time viewer would
+   sources are used, the drive-time rule, the two known coverage gaps, why the
+   market is the cricket-affinity population rather than every child, and what
+   audience selection does and does not do. Everything a first-time viewer would
    otherwise interrupt to ask.
-2. **Filters** — month range, workbook campaign, CRM outcome, and drive-time
-   scope. Scope defaults to the 30-minute catchment; widening it to 45 minutes
-   is opt-in, because stretch ZIPs dilute every ratio on the page.
-3. **Penetration summary** — children within reach, leads per 1,000 children,
-   the share of leads coming from strongholds, and the children in ZIPs that
-   have produced nothing. The last two cards filter the ranking when clicked.
+2. **Filters** — market audience, month range, workbook campaign, CRM outcome,
+   and drive-time scope. Scope defaults to the 30-minute catchment; widening it
+   to 45 minutes is opt-in, because stretch ZIPs dilute every ratio on the page.
+3. **Penetration summary** — market within reach, leads per 1,000 in the
+   selected audience, the share of leads coming from strongholds, and the
+   children in ZIPs that have produced nothing. The last two cards filter the
+   ranking when clicked.
 4. **Opportunity scope** — addressable youth population by drive-time band.
-5. **ZIP map** — leads per 1,000 children by default, overlaid with the 15/30/45
+5. **ZIP map** — leads per 1,000 in market by default, overlaid with the 15/30/45
    minute drive-time rings. ZIPs with no lead at all are drawn in a separate
    colour rather than at the pale end of the ramp.
 6. **ZIP ranking** — tabbed into the three decisions: where we are winning,
@@ -68,11 +70,42 @@ A ZIP inside the selected scope is exactly one of:
 outcomes are unknown, because a ZIP can look healthy on lead count while leaking
 at the follow-up stage.
 
-**Par is self-referential.** It is the 75th percentile of leads per 1,000
-children among our *own* ZIPs that produced leads, so closing every gap on the
+**Par is self-referential.** It is the 75th percentile of leads per 1,000 in the
+selected audience among our *own* ZIPs that produced leads, so closing every gap on the
 page means matching our best areas — not saturating the market. Use par to
 prioritise, and the overall leads-per-1,000 figure to judge how much room is
 left. The UI states this in the "How to read this" panel.
+
+## Market definition
+
+The denominator is a **selectable audience**, defaulting to the cricket-affinity
+market rather than every child in the catchment. Inside 30 minutes' drive there
+are about 157,000 children aged 5-13 but only about 9,200 in cricket-nation
+families — and every registration on record is from one. Quoting the larger
+number understates penetration by more than an order of magnitude and points ad
+spend at an audience that has produced no enrolments.
+
+Two instruments, because no single Census table covers it:
+
+| Audience | Source | Method |
+| --- | --- | --- |
+| South Asian groups (Indian, Pakistani, Bangladeshi, Sri Lankan, Nepalese, Bhutanese, Sikh, Afghan) | ACS `B02018` detailed groups + `B01001D` sex-by-age (Asian alone) | The group's share of the Asian tally applied to *Asian* children 5-13, so the community is counted at its own child rate |
+| UK, Australia/NZ, Caribbean, Southern & East Africa | ACS `B05006` place of birth | Foreign-born counts scaled by a community multiplier and the ZIP's child rate |
+
+Detailed-group tables are pulled from Census Reporter (`B02018021` form), which
+needs no API key, rather than `api.census.gov` (`B02018_021E` form), which does.
+
+**Ancestry is deliberately not used for UK and Australian families.** ACS
+"English ancestry" is overwhelmingly colonial-era descent — in ZIP 78717 it
+returns 2,691 people against 54 (±56) actually born in England — so it would
+inflate the market rather than target it. Place of birth is the honest
+instrument, and its ZIP-level margins routinely exceed the estimate, which is
+why those groups are their own low-confidence audience and every ZIP reports
+confidence for the selected audience.
+
+Selecting a narrow audience re-ranks the board, because market size is one of the
+two terms in the opportunity score. Audience counts size markets; they never
+classify a lead.
 
 ## Run locally
 

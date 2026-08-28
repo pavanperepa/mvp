@@ -7,7 +7,7 @@ import { AlertTriangle, Layers3 } from "lucide-react";
 import type { DashboardBundle, MapMetric, ZipOpportunity } from "@/types/dashboard";
 
 const METRICS: Record<MapMetric, { label: string; color: string; format: (value: number) => string }> = {
-  penetration: { label: "Leads per 1,000 children", color: "#0b8f72", format: (value) => value.toFixed(1) },
+  penetration: { label: "Leads per 1,000 in market", color: "#0b8f72", format: (value) => value.toFixed(1) },
   uniqueLeads: { label: "Lead count", color: "#2855d9", format: (value) => Math.round(value).toLocaleString() },
   opportunity: { label: "Opportunity score", color: "#7657c7", format: (value) => Math.round(value).toString() },
 };

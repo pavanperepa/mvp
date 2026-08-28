@@ -9,16 +9,20 @@ import type { DashboardBundle } from "@/types/dashboard";
  * later still appears at the end instead of being silently dropped.
  */
 const TITLES: Record<string, string> = {
+  audience: "What counts as the market",
+  audienceMethod: "How each audience is counted",
+  audienceCaveat: "What a narrow audience does to the ranking",
   uniqueLead: "What counts as a lead",
   leadEvent: "What counts as a row",
   positiveIntent: "Positive intent",
   joinSignal: "Join signal — and why it is not an enrolment",
   unreachableOnly: "Unreachable",
-  footprint: "Leads per 1,000 children",
+  footprint: "Leads per 1,000 in the audience",
   benchmarkGap: "Internal par, and the gap to it",
   driveBands: "Why drive time replaces distance",
   driveTimeCaveat: "What the drive times miss",
   reachableChildren: "Reachable children",
+
   ageData: "Where the child counts come from",
   community: "Community demographics",
 };

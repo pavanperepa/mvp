@@ -2,7 +2,7 @@
 
 import { RotateCcw, SlidersHorizontal } from "lucide-react";
 import { formatMonth, getAustinCampaigns, monthOptions } from "@/lib/analytics";
-import type { DashboardBundle, DashboardFilters, DriveScope, OutcomeFilter } from "@/types/dashboard";
+import type { AudienceId, DashboardBundle, DashboardFilters, DriveScope, OutcomeFilter } from "@/types/dashboard";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
 const OUTCOMES: Array<{ value: OutcomeFilter; label: string }> = [
@@ -31,11 +31,15 @@ export function FilterBar({
     onChange({ ...filters, [key]: value });
   const catchment = Math.round(bundle.metadata.catchmentMinutes);
   const modeled = Math.round(bundle.metadata.maxModeledMinutes);
+  const audiences = bundle.audiences ?? [];
+  const defaultAudience = bundle.metadata.defaultAudience ?? "cricket";
+  const selectedAudience = audiences.find((audience) => audience.id === filters.audience);
   const activeCount = Number(filters.monthStart !== bundle.metadata.monthStart)
     + Number(filters.monthEnd !== bundle.metadata.monthEnd)
     + Number(filters.campaign !== "all")
     + Number(filters.outcome !== "all")
-    + Number(filters.driveScope !== "catchment");
+    + Number(filters.driveScope !== "catchment")
+    + Number(filters.audience !== defaultAudience);
 
   // The bar is sticky only where that is affordable. Stacked on a phone it is
   // most of the viewport, and pinning it there hides the map behind it.
@@ -48,7 +52,20 @@ export function FilterBar({
         </div>
         {activeCount > 0 ? <span className="rounded-full bg-[#2855d9] px-2.5 py-1 text-[0.65rem] font-extrabold text-white">{activeCount} active</span> : null}
       </div>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_1.4fr_1.2fr_1.2fr_auto]">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[1.3fr_1fr_1fr_1.3fr_1.1fr_1.1fr_auto]">
+        <div>
+          <span className="field-label">Market audience</span>
+          <Select value={filters.audience} onValueChange={(value) => set("audience", value as AudienceId)}>
+            <SelectTrigger
+            aria-label="Market audience"
+            ><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {audiences.map((audience) => (
+                <SelectItem key={audience.id} value={audience.id}>{audience.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         <div>
           <span className="field-label">From month</span>
           <Select value={filters.monthStart} onValueChange={(value) => set("monthStart", value)}>
@@ -120,6 +137,14 @@ export function FilterBar({
           <RotateCcw size={14} /> Reset
         </button>
       </div>
+      {selectedAudience ? (
+        <p className="mt-3 text-[0.69rem] leading-5 text-[#66748c]">
+          <strong className="text-[#44546e]">{selectedAudience.label}:</strong> {selectedAudience.description}{" "}
+          {filters.audience === "all"
+            ? "Comparison baseline only — every registration on record is from a cricket-nation family."
+            : "Market size, penetration and opportunity rank are all measured against this audience."}
+        </p>
+      ) : null}
     </section>
   );
 }

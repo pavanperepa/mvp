@@ -11,7 +11,9 @@ test("dashboard answers the penetration question before any interaction", async 
 
   const summary = page.getByRole("region", { name: "Market penetration summary" });
   await expect(summary).toBeVisible();
-  await expect(summary.getByText("Children within reach")).toBeVisible();
+  // The board opens on the cricket-affinity market, not on every child in the
+  // catchment -- the denominator is the point of the whole panel.
+  await expect(summary.getByText("Cricket-affinity within reach")).toBeVisible();
   await expect(summary.getByText("Children we have never reached")).toBeVisible();
 
   await expect(page.getByLabel("Dashboard filters")).toBeVisible();
@@ -20,7 +22,7 @@ test("dashboard answers the penetration question before any interaction", async 
 
   const scopePanel = page.getByRole("region", { name: "Addressable market by drive time" });
   await expect(scopePanel).toBeVisible();
-  await expect(scopePanel.getByText(/children within 30 min/)).toBeVisible();
+  await expect(scopePanel.getByText(/cricket-affinity within 30 min/)).toBeVisible();
   await expect(page.getByText("Data pending")).toHaveCount(0);
 });
 
@@ -86,4 +88,28 @@ test("dashboard remains usable at a mobile viewport", async ({ page }) => {
   await expect(page.getByRole("region", { name: "Read this first" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Market penetration summary" })).toBeVisible();
   await expect(page.getByLabel("Dashboard filters")).toBeVisible();
+});
+
+test("audience dropdown re-bases the market, and resets to cricket-affinity", async ({ page }) => {
+  await page.goto("/");
+  const audienceSelect = page.getByRole("combobox", { name: "Market audience" });
+  await expect(audienceSelect).toContainText("Cricket-affinity market");
+
+  const summary = page.getByRole("region", { name: "Market penetration summary" });
+  const marketCard = summary.locator("article, div").filter({ hasText: "within reach" }).first();
+  const cricketMarket = await marketCard.innerText();
+
+  await audienceSelect.click();
+  await page.getByRole("option", { name: "All children 5-13" }).click();
+  await expect(audienceSelect).toContainText("All children 5-13");
+  await expect(summary.getByText("All children within reach")).toBeVisible();
+  // Switching to every child must move the number, not just the label.
+  await expect(marketCard).not.toHaveText(cricketMarket);
+
+  await audienceSelect.click();
+  await page.getByRole("option", { name: "Pakistani" }).click();
+  await expect(page.getByText(/ACS detailed group B02018025/)).toBeVisible();
+
+  await page.getByRole("button", { name: "Reset filters" }).click();
+  await expect(audienceSelect).toContainText("Cricket-affinity market");
 });

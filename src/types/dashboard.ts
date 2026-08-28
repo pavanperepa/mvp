@@ -15,12 +15,46 @@ export type PenetrationBucket = "stronghold" | "underPenetrated" | "neverReached
 /** Whether the ranking covers the 30-minute catchment or every routed ZIP. */
 export type DriveScope = "catchment" | "modeled";
 
+/**
+ * Which slice of the child population counts as the market.
+ *
+ * Registrations are almost entirely South Asian families, so "all" overstates
+ * the reachable market by more than an order of magnitude and is kept only as a
+ * comparison baseline.
+ */
+export type AudienceId =
+  | "cricket"
+  | "southAsian"
+  | "indian"
+  | "pakistani"
+  | "bangladeshi"
+  | "sriLankan"
+  | "otherCricketNations"
+  | "all";
+
+export interface Audience {
+  id: AudienceId;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+/** One audience's market size in one ZIP, with its own uncertainty. */
+export interface AudienceEstimate {
+  children: number | null;
+  moe: number | null;
+  confidence: string | null;
+  /** Children weighted by the ZIP's drive-time band. */
+  reachableChildren: number | null;
+}
+
 export interface DashboardFilters {
   monthStart: string;
   monthEnd: string;
   campaign: string;
   outcome: OutcomeFilter;
   driveScope: DriveScope;
+  audience: AudienceId;
 }
 
 export interface Facility {
@@ -60,6 +94,8 @@ export interface ZipMarket {
   children: Record<AgeBand, number | null>;
   childrenMoe: number | null;
   childrenConfidence: string | null;
+  /** Market size per selectable audience; the denominator follows the filter. */
+  audiences: Record<AudienceId, AudienceEstimate>;
   /** Children 5-13 weighted by the ZIP's drive-time band. */
   reachableChildren: number | null;
   childDensity: Record<AgeBand, number | null>;
@@ -144,8 +180,10 @@ export interface DashboardBundle {
     maxModeledMinutes: number;
     driveTimeSource: string;
     privacy: string;
+    defaultAudience: AudienceId;
   };
   facilities: Facility[];
+  audiences: Audience[];
   driveBands: DriveBandDefinition[];
   scope: MarketScope;
   leadFacts: LeadFact[];
@@ -238,8 +276,11 @@ export interface ZipOpportunity extends ZipOutcome {
   unknownOutcomes: number;
   positiveRate: number | null;
   unknownRate: number | null;
+  /** Children in the selected audience, not the whole child population. */
   youthPopulation: number | null;
   reachableChildren: number | null;
+  /** Confidence in this ZIP's estimate for the selected audience. */
+  marketConfidence: string | null;
   penetrationPerThousand: number | null;
   opportunityGap: number;
   opportunityScore: number;

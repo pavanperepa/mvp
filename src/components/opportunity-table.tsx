@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { DriveBand, OpportunityAction, PenetrationBucket, ZipOpportunity } from "@/types/dashboard";
+import type { Audience, DriveBand, OpportunityAction, PenetrationBucket, ZipOpportunity } from "@/types/dashboard";
 
 const ACTION_STYLE: Record<OpportunityAction, string> = {
   "Never reached": "bg-[#fdeceb] text-[#b4413c]",
@@ -35,8 +35,8 @@ type BucketTab = PenetrationBucket | "all";
  */
 const TABS: Array<{ id: BucketTab; label: string; blurb: string }> = [
   { id: "all", label: "All ZIPs", blurb: "Every ZIP in the selected drive-time scope, ranked by opportunity." },
-  { id: "stronghold", label: "Where we are winning", blurb: "At or above our own par of leads per 1,000 children. Protect these — and check the unknown-outcome column, because a stronghold can still be leaking at follow-up." },
-  { id: "underPenetrated", label: "Reaching, but thinly", blurb: "These ZIPs produce leads at below our own par. The children are there and the drive is acceptable; the coverage is not." },
+  { id: "stronghold", label: "Where we are winning", blurb: "At or above our own par of leads per 1,000 in the selected audience. Protect these — and check the unknown-outcome column, because a stronghold can still be leaking at follow-up." },
+  { id: "underPenetrated", label: "Reaching, but thinly", blurb: "These ZIPs produce leads at below our own par. The families are there and the drive is acceptable; the coverage is not." },
   { id: "neverReached", label: "Never reached", blurb: "Not one enquiry, ever, from a ZIP inside the catchment. These are invisible in the workbook and only appear because the ZIP list comes from the Census." },
 ];
 
@@ -45,6 +45,7 @@ function number(value: number | null, digits = 0): string {
 }
 
 export function OpportunityTable({
+  audience,
   rows,
   selectedZip,
   onSelectZip,
@@ -52,6 +53,7 @@ export function OpportunityTable({
   onBucketChange,
   benchmark,
 }: {
+  audience: Audience;
   rows: ZipOpportunity[];
   selectedZip: string | null;
   onSelectZip: (zipCode: string) => void;
@@ -96,14 +98,14 @@ export function OpportunityTable({
       <p className="mb-4 text-xs leading-5 text-[#748096]">
         {activeTab.blurb}
         {bucket === "stronghold" || bucket === "underPenetrated"
-          ? ` Par is currently ${benchmark.toFixed(2)} leads per 1,000 children.`
+          ? ` Par is currently ${benchmark.toFixed(2)} leads per 1,000 ${audience.shortLabel.toLowerCase()}.`
           : ""}
       </p>
 
       <div className="max-h-[610px] overflow-auto rounded-xl border border-[#e3e8f0]">
         <table className="data-table" aria-label="Ranked ZIP opportunity table">
           <thead><tr>
-            <th>Rank</th><th>ZIP</th><th>Action</th><th>Children 5–13</th><th>Reachable</th><th>Leads</th><th>Positive</th><th>Unknown</th><th>Leads / 1k</th><th>Score</th><th>Drive</th>
+            <th>Rank</th><th>ZIP</th><th>Action</th><th>{audience.shortLabel} 5–13</th><th>Reachable</th><th>Leads</th><th>Positive</th><th>Unknown</th><th>Leads / 1k</th><th>Score</th><th>Drive</th>
           </tr></thead>
           <tbody>
             {visible.map((zip) => (
@@ -111,7 +113,18 @@ export function OpportunityTable({
                 <td className="text-[#8994a6]">{rows.indexOf(zip) + 1}</td>
                 <td><div className="font-extrabold text-[#1c3154]">{zip.zipCode}</div><div className="mt-0.5 max-w-36 truncate text-[0.68rem] text-[#788499]">{zip.area}</div></td>
                 <td><span className={`inline-flex whitespace-nowrap rounded-full px-2 py-1 text-[0.66rem] font-bold ${ACTION_STYLE[zip.action]}`}>{zip.action}</span></td>
-                <td>{number(zip.youthPopulation)}</td>
+                <td>
+                  <div className="flex items-center gap-1.5 whitespace-nowrap">
+                    {number(zip.youthPopulation)}
+                    {/* A narrow audience in one ZIP can have a margin wider than the
+                        estimate. Flagging it here stops a 3-child count reading as a target. */}
+                    {zip.marketConfidence === "Low" ? (
+                      <span className="rounded-full bg-[#f5f2ec] px-1.5 py-0.5 text-[0.6rem] font-bold text-[#8a7150]" title="Margin of error is wide relative to this estimate">
+                        ±
+                      </span>
+                    ) : null}
+                  </div>
+                </td>
                 <td className="text-[#5b6a82]">{number(zip.reachableChildren)}</td>
                 <td className={zip.uniqueLeads === 0 ? "font-bold text-[#b4413c]" : "font-bold"}>{number(zip.uniqueLeads)}</td>
                 <td>{number(zip.positiveLeads)}</td>

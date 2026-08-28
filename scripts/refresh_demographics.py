@@ -58,6 +58,52 @@ TIGERWEB_QUERY_URL = (
 TEXAS_ZCTA_GEOLOGY = "860|04000US48"
 SOUTH_ASIAN_VARIABLES = tuple(f"B02018{index:03d}" for index in range(21, 29))
 
+# B02018 "Asian alone or in any combination by selected groups", per group rather
+# than as one South Asian lump. Splitting them is what lets the dashboard price a
+# single audience: the Pakistani market is not the Asian Indian market, and the
+# board is asked to fund one campaign at a time.
+#
+# Census Reporter names these B02018021; the api.census.gov form of the same
+# variable is B02018_021E. This pipeline stays on Census Reporter because it
+# needs no key.
+SOUTH_ASIAN_GROUPS = {
+    "indian": "B02018021",
+    "bangladeshi": "B02018022",
+    "bhutanese": "B02018023",
+    "nepalese": "B02018024",
+    "pakistani": "B02018025",
+    "sikh": "B02018026",
+    "sri_lankan": "B02018027",
+    "other_south_asian": "B02018028",
+    "afghan": "B02018029",
+}
+GROUPS_TALLIED = "B02018001"
+
+# B01001D "Sex by age (Asian alone)". Supplies the age structure of the Asian
+# population itself, so a group's children are counted at that community's own
+# child rate instead of the general population's.
+ASIAN_AGE_5_9 = ("B01001D004", "B01001D018")
+ASIAN_AGE_10_14 = ("B01001D005", "B01001D019")
+ASIAN_ALONE_TOTAL = "B01001D001"
+# Ages 5-13 are the whole 5-9 bracket plus four fifths of 10-14.
+AGE_10_14_TO_10_13 = 0.8
+
+# B05006 place of birth. The cricket nations outside South Asia leave no trace in
+# the race tables, so they are counted as foreign-born instead. At ZIP level these
+# counts are small and their margins routinely exceed the estimate, which is why
+# they are carried as their own low-confidence audience rather than folded
+# silently into the core.
+CRICKET_BIRTHPLACES = {
+    "uk": ("B05006009", "B05006010", "B05006011"),
+    "australia_nz": ("B05006132", "B05006133"),
+    "southern_east_africa": ("B05006117", "B05006103", "B05006099"),
+    "caribbean": ("B05006142", "B05006148", "B05006151", "B05006152", "B05006171"),
+}
+# Foreign-born adults understate a community that also contains US-born children
+# and spouses. ACS nativity splits for these small groups are not publishable at
+# ZCTA, so one metro-level multiplier is applied and labeled as an assumption.
+FOREIGN_BORN_TO_COMMUNITY = 1.3
+
 # ACS table B09001 "population under 18 years by age". These four brackets cover
 # ages 5-14; the coaching bands 5-7, 8-10, and 11-13 straddle them.
 ACS_CHILD_BRACKETS = {
@@ -92,16 +138,40 @@ def _table_value(tables: dict, table: str, collection: str, variable: str) -> fl
     return _number(tables.get(table, {}).get(collection, {}).get(variable))
 
 
+def _confidence(estimate: float, moe: float) -> str:
+    relative = moe / estimate if estimate > 0 else math.inf
+    return "High" if relative <= 0.30 else "Medium" if relative <= 0.60 else "Low"
+
+
 def fetch_acs_context() -> tuple[pd.DataFrame, dict[str, str]]:
+    """Fetch population, detailed Asian groups, Asian age structure, and birthplace.
+
+    All four tables come from one Census Reporter call so they share a release.
+    B02018 is kept per group rather than summed, and B01001D and B05006 are new:
+    together they turn a group's population share into a count of that group's
+    children, which is what the market is actually made of.
+    """
     payload = _get_json(
         CENSUS_REPORTER_URL,
-        {"table_ids": "B01003,B02018", "geo_ids": TEXAS_ZCTA_GEOLOGY},
+        {
+            "table_ids": "B01003,B02018,B01001D,B05006",
+            "geo_ids": TEXAS_ZCTA_GEOLOGY,
+        },
     )
     rows: list[dict[str, float | str]] = []
     for geo_id, tables in payload["data"].items():
         total_population = _table_value(tables, "B01003", "estimate", "B01003001")
-        indian_estimate = _table_value(tables, "B02018", "estimate", "B02018021")
-        indian_moe = _table_value(tables, "B02018", "error", "B02018021")
+        record: dict[str, float | str] = {
+            "zip_code": geo_id[-5:],
+            "total_population": total_population,
+        }
+
+        # Detailed Asian groups, each carried separately so one can be selected.
+        for name, variable in SOUTH_ASIAN_GROUPS.items():
+            record[f"group_{name}"] = _table_value(tables, "B02018", "estimate", variable)
+            record[f"group_{name}_moe"] = _table_value(tables, "B02018", "error", variable)
+        record["groups_tallied"] = _table_value(tables, "B02018", "estimate", GROUPS_TALLIED)
+
         selected_estimates = [
             _table_value(tables, "B02018", "estimate", variable)
             for variable in SOUTH_ASIAN_VARIABLES
@@ -112,21 +182,45 @@ def fetch_acs_context() -> tuple[pd.DataFrame, dict[str, str]]:
         ]
         selected_estimate = sum(value for value in selected_estimates if pd.notna(value))
         selected_moe = math.sqrt(sum(value**2 for value in selected_moes if pd.notna(value)))
-        relative_moe = selected_moe / selected_estimate if selected_estimate > 0 else math.inf
-        confidence = "High" if relative_moe <= 0.30 else "Medium" if relative_moe <= 0.60 else "Low"
-        rows.append(
+        indian_estimate = record["group_indian"]
+        record.update(
             {
-                "zip_code": geo_id[-5:],
-                "total_population": total_population,
                 "asian_indian_estimate": indian_estimate,
-                "asian_indian_moe": indian_moe,
+                "asian_indian_moe": record["group_indian_moe"],
                 "asian_indian_share": indian_estimate / total_population if total_population else math.nan,
                 "selected_south_asian_estimate": selected_estimate,
                 "selected_south_asian_moe": selected_moe,
                 "selected_south_asian_share": selected_estimate / total_population if total_population else math.nan,
-                "community_confidence": confidence,
+                "community_confidence": _confidence(selected_estimate, selected_moe),
             }
         )
+
+        # Age structure of the Asian population itself.
+        age_5_9 = sum(_table_value(tables, "B01001D", "estimate", column) for column in ASIAN_AGE_5_9)
+        age_10_14 = sum(_table_value(tables, "B01001D", "estimate", column) for column in ASIAN_AGE_10_14)
+        moe_5_9 = math.sqrt(
+            sum(_table_value(tables, "B01001D", "error", column) ** 2 for column in ASIAN_AGE_5_9)
+        )
+        moe_10_14 = math.sqrt(
+            sum(_table_value(tables, "B01001D", "error", column) ** 2 for column in ASIAN_AGE_10_14)
+        )
+        asian_children = age_5_9 + AGE_10_14_TO_10_13 * age_10_14
+        record["asian_alone_population"] = _table_value(tables, "B01001D", "estimate", ASIAN_ALONE_TOTAL)
+        record["asian_children_5_13"] = asian_children
+        record["asian_children_5_13_moe"] = math.sqrt(
+            moe_5_9**2 + (AGE_10_14_TO_10_13 * moe_10_14) ** 2
+        )
+
+        # Cricket nations outside South Asia, counted by place of birth.
+        for name, columns in CRICKET_BIRTHPLACES.items():
+            record[f"born_{name}"] = sum(
+                _table_value(tables, "B05006", "estimate", column) for column in columns
+            )
+            record[f"born_{name}_moe"] = math.sqrt(
+                sum(_table_value(tables, "B05006", "error", column) ** 2 for column in columns)
+            )
+        rows.append(record)
+
     release = payload.get("release", {})
     return pd.DataFrame(rows), {
         "release_name": str(release.get("name", "ACS 2024 5-year")),
@@ -347,6 +441,115 @@ def apply_forward_projection(frame: pd.DataFrame) -> pd.DataFrame:
     return result
 
 
+# Audiences the dashboard can price. Each is a set of B02018 groups, a set of
+# B05006 birthplaces, or both. "cricket" is the default denominator: the market
+# the academy actually sells into, as opposed to every child in the catchment.
+AUDIENCES: dict[str, dict[str, object]] = {
+    "cricket": {
+        "label": "Cricket-affinity total",
+        "groups": tuple(SOUTH_ASIAN_GROUPS),
+        "birthplaces": tuple(CRICKET_BIRTHPLACES),
+    },
+    "southAsian": {
+        "label": "South Asian heritage",
+        "groups": tuple(SOUTH_ASIAN_GROUPS),
+        "birthplaces": (),
+    },
+    "indian": {"label": "Asian Indian", "groups": ("indian",), "birthplaces": ()},
+    "pakistani": {"label": "Pakistani", "groups": ("pakistani",), "birthplaces": ()},
+    "bangladeshi": {"label": "Bangladeshi", "groups": ("bangladeshi",), "birthplaces": ()},
+    "sriLankan": {"label": "Sri Lankan", "groups": ("sri_lankan",), "birthplaces": ()},
+    "otherCricketNations": {
+        "label": "UK, Australia/NZ, Caribbean, Southern & East Africa",
+        "groups": (),
+        "birthplaces": tuple(CRICKET_BIRTHPLACES),
+    },
+    "all": {"label": "All children 5-13", "groups": (), "birthplaces": ()},
+}
+
+
+def _relative(estimate: float, moe: float) -> float:
+    """Relative margin of error, treated as total uncertainty when the count is 0."""
+    if not math.isfinite(estimate) or estimate <= 0:
+        return 1.0
+    if not math.isfinite(moe):
+        return 1.0
+    return moe / estimate
+
+
+def derive_audience_children(frame: pd.DataFrame) -> pd.DataFrame:
+    """Count children 5-13 for each selectable audience.
+
+    Two different instruments, because the Census offers no single one:
+
+    - Race groups (B02018) are counted compositionally. The group's share of the
+      Asian tally is applied to *Asian* children from B01001D, not to all
+      children. This matters because it counts the community at its own child
+      rate; multiplying total children by a population share silently assumes an
+      immigrant community has the same age structure as the county.
+    - Birthplace groups (B05006) have no age table at this geography, so their
+      children are estimated from the ZIP's general child rate and the
+      foreign-born-to-community multiplier. This is the weaker of the two and is
+      labeled Low confidence wherever it dominates an audience.
+    """
+    result = frame.copy()
+    asian_children = result["asian_children_5_13"].fillna(0.0)
+    asian_children_moe = result["asian_children_5_13_moe"].fillna(0.0)
+    tally = result["groups_tallied"].fillna(0.0)
+    total_population = result["total_population"].fillna(0.0)
+    all_children = result["children_5_13"].fillna(0.0)
+    # Share of this ZIP's population that is 5-13, used to age the birthplace counts.
+    child_rate = (all_children / total_population.replace(0, pd.NA)).fillna(0.0)
+
+    for audience_id, spec in AUDIENCES.items():
+        if audience_id == "all":
+            result["audience_all_children"] = all_children.round(0)
+            result["audience_all_moe"] = result["children_5_13_moe"]
+            result["audience_all_confidence"] = result["children_confidence"]
+            continue
+
+        groups = list(spec["groups"])  # type: ignore[arg-type]
+        birthplaces = list(spec["birthplaces"])  # type: ignore[arg-type]
+
+        group_estimate = sum(
+            (result[f"group_{name}"].fillna(0.0) for name in groups),
+            start=pd.Series(0.0, index=result.index),
+        )
+        group_moe = sum(
+            (result[f"group_{name}_moe"].fillna(0.0) ** 2 for name in groups),
+            start=pd.Series(0.0, index=result.index),
+        ) ** 0.5
+        group_share = (group_estimate / tally.replace(0, pd.NA)).fillna(0.0).clip(upper=1.0)
+        heritage_children = asian_children * group_share
+        # Share and child count are independent estimates, so combine relatively.
+        heritage_relative = (
+            (asian_children_moe / asian_children.replace(0, pd.NA)).fillna(1.0) ** 2
+            + (group_moe / group_estimate.replace(0, pd.NA)).fillna(1.0) ** 2
+        ) ** 0.5
+        heritage_moe = heritage_children * heritage_relative
+
+        born_estimate = sum(
+            (result[f"born_{name}"].fillna(0.0) for name in birthplaces),
+            start=pd.Series(0.0, index=result.index),
+        )
+        born_moe = sum(
+            (result[f"born_{name}_moe"].fillna(0.0) ** 2 for name in birthplaces),
+            start=pd.Series(0.0, index=result.index),
+        ) ** 0.5
+        born_children = born_estimate * FOREIGN_BORN_TO_COMMUNITY * child_rate
+        born_children_moe = born_moe * FOREIGN_BORN_TO_COMMUNITY * child_rate
+
+        children = heritage_children + born_children
+        moe = (heritage_moe**2 + born_children_moe**2) ** 0.5
+        result[f"audience_{audience_id}_children"] = children.round(0)
+        result[f"audience_{audience_id}_moe"] = moe.round(1)
+        result[f"audience_{audience_id}_confidence"] = [
+            "High" if ratio <= 0.30 else "Medium" if ratio <= 0.60 else "Low"
+            for ratio in (moe / children.replace(0, pd.NA)).fillna(1.0)
+        ]
+    return result
+
+
 def build_market_snapshot() -> pd.DataFrame:
     shape = fetch_exact_child_ages()
     child_ages, age_release = fetch_acs_child_ages()
@@ -364,6 +567,7 @@ def build_market_snapshot() -> pd.DataFrame:
         frame[column] = frame[column].fillna(0)
     frame = rebalance_child_ages(frame)
     frame = apply_forward_projection(frame)
+    frame = derive_audience_children(frame)
 
     for band in ("5_7", "8_10", "11_13", "5_13"):
         frame[f"children_{band}_density"] = (

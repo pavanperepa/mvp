@@ -36,6 +36,16 @@ const market = (zipCode: string): ZipMarket => ({
   landSquareMiles: 10,
   totalPopulation: 20_000,
   children: { "5_7": 300, "8_10": 300, "11_13": 300, "5_13": 900 },
+  audiences: {
+    cricket: { children: 90, moe: 20, confidence: "High", reachableChildren: 90 },
+    southAsian: { children: 75, moe: 18, confidence: "High", reachableChildren: 75 },
+    indian: { children: 60, moe: 15, confidence: "High", reachableChildren: 60 },
+    pakistani: { children: 10, moe: 6, confidence: "Medium", reachableChildren: 10 },
+    bangladeshi: { children: 3, moe: 4, confidence: "Low", reachableChildren: 3 },
+    sriLankan: { children: 2, moe: 3, confidence: "Low", reachableChildren: 2 },
+    otherCricketNations: { children: 15, moe: 8, confidence: "Medium", reachableChildren: 15 },
+    all: { children: 900, moe: 90, confidence: "High", reachableChildren: 900 },
+  },
   childDensity: { "5_7": 30, "8_10": 30, "11_13": 30, "5_13": 90 },
   community: {
     asianIndianEstimate: 1000,
@@ -83,8 +93,13 @@ const bundle: DashboardBundle = {
     maxModeledMinutes: 45,
     driveTimeSource: "OSRM free-flow driving times.",
     privacy: "safe",
+    defaultAudience: "cricket",
   },
   facilities: [],
+  audiences: [
+    { id: "cricket", label: "Cricket-affinity market", shortLabel: "Cricket-affinity", description: "" },
+    { id: "all", label: "All children 5-13", shortLabel: "All children", description: "" },
+  ],
   driveBands: [
     { id: "core", label: "Core", maxMinutes: 15, weight: 1 },
     { id: "comfortable", label: "Comfortable", maxMinutes: 30, weight: 0.6 },
@@ -117,6 +132,7 @@ const filters: DashboardFilters = {
   campaign: "all",
   outcome: "all",
   driveScope: "catchment",
+  audience: "all",
 };
 
 describe("Austin CRM analytics", () => {
@@ -174,8 +190,21 @@ describe("Austin CRM analytics", () => {
 
 describe("drive-time banding", () => {
   it("discounts a distant ZIP without dropping it from the ranking", () => {
-    const near = { ...market("78641"), nearestDriveMinutes: 12, driveBand: "core" as const, driveWeight: 1, reachableChildren: 900 };
-    const far = { ...market("78660"), nearestDriveMinutes: 40, driveBand: "stretch" as const, driveWeight: 0.2, reachableChildren: 180 };
+    // Band weighting now lives on the audience estimate, since the denominator
+    // is audience-specific; the top-level field is only a legacy fallback.
+    const banded = (zipCode: string, weight: number) => {
+      const base = market(zipCode);
+      return {
+        ...base,
+        audiences: {
+          ...base.audiences,
+          all: { ...base.audiences.all, reachableChildren: 900 * weight },
+        },
+        reachableChildren: 900 * weight,
+      };
+    };
+    const near = { ...banded("78641", 1), nearestDriveMinutes: 12, driveBand: "core" as const, driveWeight: 1 };
+    const far = { ...banded("78660", 0.2), nearestDriveMinutes: 40, driveBand: "stretch" as const, driveWeight: 0.2 };
     const scoped = computeDashboardAnalytics({ ...bundle, zipMarkets: [near, far] }, { ...filters, driveScope: "modeled" });
 
     // Both ZIPs survive; the far one simply scores lower on market size.
@@ -231,4 +260,50 @@ describe("penetration buckets", () => {
       computeDashboardAnalytics({ ...bundle, zipMarkets: markets }, { ...filters, driveScope: "modeled" }).zipOpportunities.map((zip) => zip.zipCode).sort(),
     ).toEqual(["78641", "78660"]);
   });
+  it("measures the market against the selected audience, not the whole child population", () => {
+    const markets = [reached, market("78660"), untouched];
+    const everyone = computeDashboardAnalytics({ ...bundle, zipMarkets: markets }, filters);
+    const cricket = computeDashboardAnalytics({ ...bundle, zipMarkets: markets }, { ...filters, audience: "cricket" });
+
+    // Same leads, a tenth of the denominator: penetration is an order of
+    // magnitude higher against the market the academy actually sells into.
+    expect(cricket.penetration.uniqueLeads).toBe(everyone.penetration.uniqueLeads);
+    expect(cricket.penetration.children).toBe(270);
+    expect(everyone.penetration.children).toBe(2700);
+    expect(cricket.penetration.leadsPerThousand).toBeCloseTo(14.81, 2);
+  });
+
+  it("carries each audience's own confidence onto the ranked rows", () => {
+    const markets = [reached, market("78660")];
+    const solid = computeDashboardAnalytics({ ...bundle, zipMarkets: markets }, { ...filters, audience: "indian" });
+    const thin = computeDashboardAnalytics({ ...bundle, zipMarkets: markets }, { ...filters, audience: "sriLankan" });
+    expect(solid.zipOpportunities[0].marketConfidence).toBe("High");
+    // Two children in a ZIP is not a target, and the row has to say so.
+    expect(thin.zipOpportunities[0].marketConfidence).toBe("Low");
+    expect(thin.zipOpportunities[0].youthPopulation).toBe(2);
+  });
+
+  it("scales the par-setting floor to the audience so a narrow one still has a benchmark", () => {
+    const markets = [reached, market("78660"), untouched];
+    // A fixed 500-child floor would disqualify every ZIP once the denominator is
+    // a single detailed group, collapsing par to zero and flattening the ranking.
+    const cricket = computeDashboardAnalytics({ ...bundle, zipMarkets: markets }, { ...filters, audience: "cricket" });
+    expect(cricket.penetrationBenchmark).toBeGreaterThan(0);
+    expect(cricket.zipOpportunities.some((zip) => zip.bucket === "stronghold")).toBe(true);
+  });
+
+  it("falls back to the full child population when a bundle predates audiences", () => {
+    const legacy = markets_without_audiences();
+    const analytics = computeDashboardAnalytics({ ...bundle, zipMarkets: legacy }, filters);
+    expect(analytics.penetration.children).toBe(1800);
+  });
 });
+
+/** A pre-audience bundle shape, to prove the fallback path still ranks ZIPs. */
+function markets_without_audiences(): ZipMarket[] {
+  return ["78641", "78660"].map((zipCode) => {
+    const base = { ...market(zipCode) } as Partial<ZipMarket>;
+    delete base.audiences;
+    return base as ZipMarket;
+  });
+}

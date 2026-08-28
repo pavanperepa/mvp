@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { DashboardBundle } from "@/types/dashboard";
+import type { AudienceId, DashboardBundle } from "@/types/dashboard";
 
 const bundle = JSON.parse(readFileSync(resolve("public/data/dashboard.json"), "utf-8")) as DashboardBundle;
 
@@ -73,5 +73,39 @@ describe("current dashboard bundle", () => {
     expect(bundle.leadFacts.every((fact) =>
       fact.campaignLocation === "Leander / Austin" || fact.campaignLocation === "Pflugerville",
     )).toBe(true);
+  });
+  it("prices the cricket-affinity market far below the full child population", () => {
+    const inCatchment = bundle.zipMarkets.filter(
+      (market) => market.nearestDriveMinutes !== null
+        && market.nearestDriveMinutes <= bundle.metadata.catchmentMinutes,
+    );
+    const total = (audience: AudienceId) =>
+      inCatchment.reduce((sum, market) => sum + (market.audiences[audience].children ?? 0), 0);
+
+    // The objection that started this: every child in the catchment is not the
+    // market. Registrations on record are almost entirely cricket-nation families.
+    expect(total("all")).toBeGreaterThan(140_000);
+    expect(total("cricket")).toBeGreaterThan(7_000);
+    expect(total("cricket")).toBeLessThan(12_000);
+    // The core is South Asian; the expat nations are a small addition, not the story.
+    expect(total("southAsian") / total("cricket")).toBeGreaterThan(0.8);
+    expect(total("indian")).toBeGreaterThan(total("pakistani"));
+  });
+
+  it("defaults the board to the cricket-affinity market", () => {
+    expect(bundle.metadata.defaultAudience).toBe("cricket");
+    expect(bundle.audiences.map((audience) => audience.id)).toContain("cricket");
+    // "all" must remain selectable so the wider number stays auditable.
+    expect(bundle.audiences.map((audience) => audience.id)).toContain("all");
+  });
+
+  it("gives every audience its own margin and confidence in every ZIP", () => {
+    const ids = bundle.audiences.map((audience) => audience.id);
+    for (const market of bundle.zipMarkets) {
+      expect(Object.keys(market.audiences).sort()).toEqual([...ids].sort());
+    }
+    // Small groups must be flagged rather than presented as firm targets.
+    const thin = bundle.zipMarkets.filter((market) => market.audiences.sriLankan.confidence === "Low");
+    expect(thin.length).toBeGreaterThan(0);
   });
 });

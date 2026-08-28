@@ -1,6 +1,6 @@
-import { CalendarRange, Car, Database, MapPinned, ShieldCheck, UserRound } from "lucide-react";
+import { CalendarRange, Car, Database, MapPinned, ShieldCheck, Target, UserRound } from "lucide-react";
 import { formatMonth } from "@/lib/analytics";
-import type { DashboardBundle, ExecutiveKpis } from "@/types/dashboard";
+import type { Audience, DashboardBundle, ExecutiveKpis } from "@/types/dashboard";
 
 const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 0 });
 
@@ -11,7 +11,17 @@ const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFracti
  * here is a question that was actually asked of an earlier draft, and the two
  * coverage gaps are stated before anyone can discover them.
  */
-export function ReadThisFirst({ bundle, kpis }: { bundle: DashboardBundle; kpis: ExecutiveKpis }) {
+export function ReadThisFirst({
+  bundle,
+  kpis,
+  audience,
+  marketChildren,
+}: {
+  bundle: DashboardBundle;
+  kpis: ExecutiveKpis;
+  audience: Audience;
+  marketChildren: number;
+}) {
   const unknownRate = kpis.uniqueLeads ? kpis.unknownOutcomes / kpis.uniqueLeads : 0;
   const notes = [
     {
@@ -40,9 +50,14 @@ export function ReadThisFirst({ bundle, kpis }: { bundle: DashboardBundle; kpis:
       body: `${percent.format(1 - kpis.zipCoverage)} of leads have no usable ZIP and ${percent.format(unknownRate)} have no recorded outcome. The map is drawn on the rest, so every count here is a floor.`,
     },
     {
+      icon: Target,
+      title: `The market is ${marketChildren.toLocaleString("en-US")}, not every child`,
+      body: `Every registration on record is from a cricket-nation family, so the full child population is a market we have never sold into. Market size, penetration and rank are all measured against ${audience.label.toLowerCase()}; switch the audience filter to see any other slice, including all children.`,
+    },
+    {
       icon: ShieldCheck,
-      title: "No ancestry in any ranking",
-      body: "Community demographics are reported as context only and are excluded from every score. Nothing on this page identifies an individual family.",
+      title: "Audiences size markets, never label people",
+      body: "Audience counts are aggregate Census estimates per ZIP, used to decide where to advertise. No lead is classified by background, and nothing on this page identifies an individual family. Small groups in a single ZIP carry wide margins and are flagged in the ranking.",
     },
   ] as const;
 

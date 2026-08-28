@@ -144,6 +144,62 @@ FORBIDDEN_FRONTEND_KEYS = {
 }
 
 
+# The selectable market denominators, in dropdown order. "cricket" is the default
+# because it is the market the academy sells into; "all" is kept last so the full
+# child population stays available as a comparison rather than the headline.
+AUDIENCES = (
+    {
+        "id": "cricket",
+        "label": "Cricket-affinity market",
+        "shortLabel": "Cricket-affinity",
+        "description": "South Asian heritage plus UK, Australia/NZ, Caribbean and Southern/East African families.",
+    },
+    {
+        "id": "southAsian",
+        "label": "South Asian heritage",
+        "shortLabel": "South Asian",
+        "description": "Indian, Pakistani, Bangladeshi, Sri Lankan, Nepalese, Bhutanese, Sikh and Afghan.",
+    },
+    {
+        "id": "indian",
+        "label": "Asian Indian",
+        "shortLabel": "Indian",
+        "description": "ACS detailed group B02018021.",
+    },
+    {
+        "id": "pakistani",
+        "label": "Pakistani",
+        "shortLabel": "Pakistani",
+        "description": "ACS detailed group B02018025.",
+    },
+    {
+        "id": "bangladeshi",
+        "label": "Bangladeshi",
+        "shortLabel": "Bangladeshi",
+        "description": "ACS detailed group B02018022.",
+    },
+    {
+        "id": "sriLankan",
+        "label": "Sri Lankan",
+        "shortLabel": "Sri Lankan",
+        "description": "ACS detailed group B02018027.",
+    },
+    {
+        "id": "otherCricketNations",
+        "label": "Other cricket nations",
+        "shortLabel": "Other cricket nations",
+        "description": "UK, Australia/NZ, Caribbean and Southern/East Africa, counted by place of birth. Small counts with wide margins.",
+    },
+    {
+        "id": "all",
+        "label": "All children 5-13",
+        "shortLabel": "All children",
+        "description": "Every child in the catchment, regardless of background. Comparison baseline.",
+    },
+)
+DEFAULT_AUDIENCE = "cricket"
+
+
 def _age_band(age: float) -> str | None:
     if 5 <= age < 8:
         return "5_7"
@@ -267,6 +323,44 @@ def _json_value(value: Any) -> Any:
     return value
 
 
+def _audience_estimates(row: Any, weight: float) -> dict[str, dict[str, Any]]:
+    """Per-audience child counts for one ZIP, each weighted by its drive band.
+
+    Every audience carries its own margin and confidence, because they are not
+    equally solid: the Asian Indian count is a large ACS estimate, while
+    Sri Lankan or Australian counts in a single ZIP can have a margin wider than
+    the estimate itself. Surfacing that per audience is what stops a dropdown
+    from turning noise into a target.
+    """
+    estimates: dict[str, dict[str, Any]] = {}
+    for audience in AUDIENCES:
+        audience_id = audience["id"]
+        children = getattr(row, f"audience_{audience_id}_children", None)
+        moe = getattr(row, f"audience_{audience_id}_moe", None)
+        confidence = getattr(row, f"audience_{audience_id}_confidence", None)
+        has_value = children is not None and pd.notna(children)
+        estimates[audience_id] = {
+            "children": float(children) if has_value else None,
+            "moe": float(moe) if moe is not None and pd.notna(moe) else None,
+            "confidence": str(confidence) if confidence is not None and pd.notna(confidence) else None,
+            "reachableChildren": round(float(children) * weight) if has_value else None,
+        }
+    return estimates
+
+
+def _empty_audience_estimates() -> dict[str, dict[str, Any]]:
+    """Placeholder for ZIPs observed in the workbook but absent from the snapshot."""
+    return {
+        audience["id"]: {
+            "children": None,
+            "moe": None,
+            "confidence": None,
+            "reachableChildren": None,
+        }
+        for audience in AUDIENCES
+    }
+
+
 def _market_records(
     demographics: pd.DataFrame,
     drive_times: pd.DataFrame,
@@ -334,6 +428,7 @@ def _market_records(
                 },
                 "childrenMoe": getattr(row, "children_5_13_moe", None),
                 "childrenConfidence": getattr(row, "children_confidence", None),
+                "audiences": _audience_estimates(row, weight),
                 "reachableChildren": (
                     round(float(row.children_5_13) * weight)
                     if pd.notna(row.children_5_13)
@@ -378,6 +473,7 @@ def _market_records(
                 "children": {"5_7": None, "8_10": None, "11_13": None, "5_13": None},
                 "childrenMoe": None,
                 "childrenConfidence": None,
+                "audiences": _empty_audience_estimates(),
                 "reachableChildren": None,
                 "childDensity": {"5_7": None, "8_10": None, "11_13": None, "5_13": None},
                 "community": {
@@ -553,12 +649,14 @@ def build_dashboard_bundle(
             "ageRelease": age_release,
             "ageProjectionNote": projection_note,
             "communityRelease": "ACS 2024 5-year (2020-2024)",
+            "defaultAudience": DEFAULT_AUDIENCE,
             "catchmentMinutes": CATCHMENT_MINUTES,
             "maxModeledMinutes": MAX_MODELED_MINUTES,
             "driveTimeSource": "OSRM free-flow driving times; evening congestion is not modeled.",
             "privacy": "Frontend bundle contains anonymized workbook facts and aggregate ZIP geometry only.",
         },
         "facilities": list(FACILITIES),
+        "audiences": [dict(audience) for audience in AUDIENCES],
         "driveBands": band_metadata(),
         "scope": scope,
         "leadFacts": lead_facts,
@@ -629,9 +727,26 @@ def build_dashboard_bundle(
                 "coaching age bands using the 2020 Decennial single-year age shape. ZIP-level age is "
                 "never published more recently than the current ACS 5-year vintage."
             ),
+            "audience": (
+                "The market denominator is a selectable audience, defaulting to the cricket-affinity market "
+                "rather than every child in the catchment. Registration records are almost entirely South Asian "
+                "families, so the full child population overstates the reachable market by more than an order "
+                "of magnitude."
+            ),
+            "audienceMethod": (
+                "Heritage audiences apply a group's share of the ACS detailed-group tally (B02018) to Asian "
+                "children ages 5-13 from B01001D, so a community is counted at its own child rate instead of "
+                "the county's. Cricket nations outside South Asia leave no trace in the race tables and are "
+                "estimated from place of birth (B05006) scaled by the ZIP child rate."
+            ),
+            "audienceCaveat": (
+                "Selecting a narrow audience changes the opportunity ranking, because market size is one of "
+                "its two terms. Small audiences in a single ZIP can carry a margin of error wider than the "
+                "estimate; each ZIP reports its own confidence for the selected audience."
+            ),
             "community": (
                 "Aggregate ACS selected-group reports. Categories can overlap and never identify an individual lead. "
-                "Race and ethnicity do not affect opportunity ranking."
+                "Audience selection ranks ZIPs by estimated market size; it never classifies a lead."
             ),
         },
     }
